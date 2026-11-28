@@ -1,19 +1,17 @@
 """
 Reward for the TF-8 Binding Task (SIX6_REF_R1 landscape)
 
-Data and protocol from sci-modeling-bench:
+Data from sci-modeling-bench:
 https://github.com/xukp20/sci-modeling-bench/tree/main/docs
 
-Two modes:
-  - "offline" (default, the benchmark setting): fit a ridge model on the
-    bottom-50% sequences only, and use its predictions as the reward.
-    The hidden top half is never read.
-  - "exact": look up the true score of every sequence in the full table.
-    Not the benchmark setting -- use it to sanity-check your GFlowNet
-    sampler, and say so if you report results with it.
+The reward is the true measured score of every sequence, looked up in the full
+table of all 65,536 8-mers. This is an exact oracle, used here to study the
+GFlowNet sampler (e.g. bidirectional vs append-only) with a perfect reward. It is
+not the sci-modeling-bench benchmark setting, which hides the top half of the
+data; say so if you report results with it.
 
-Final evaluation should always go through task.evaluate() (see
-evaluate_tfbind8 below), not through this proxy.
+For the official benchmark score of a set of sequences, use evaluate_tfbind8
+below.
 """
 
 import logging
@@ -46,18 +44,9 @@ def seq_to_index(seq: str) -> int:
     return idx
 
 
-def all_onehot() -> torch.Tensor:
-    """One-hot features (65536, 32) for every 8-mer, ordered by seq_to_index."""
-    pows = 4 ** torch.arange(SEQ_LEN - 1, -1, -1)
-    digits = (torch.arange(N_SEQS)[:, None] // pows) % 4  # (65536, 8)
-    return torch.nn.functional.one_hot(digits, 4).reshape(N_SEQS, -1).double()
-
-
 class TFBind8Scorer(Proxy):
     def __init__(
         self,
-        mode: str = "offline",
-        ridge_alpha: float = 1.0,
         revision: str = REVISION,
         tokens: tuple = ENV_TOKENS,
         log_every: int = 50,
@@ -68,12 +57,6 @@ class TFBind8Scorer(Proxy):
         """
         Parameters
         ----------
-        mode : str
-            "offline" (ridge proxy trained on the bottom 50%) or "exact"
-            (true lookup over all 65,536 sequences).
-        ridge_alpha : float
-            Ridge regularization strength for "offline" mode. The
-            sci-modeling-bench reference baseline uses 1.0.
         revision : str
             Hugging Face dataset commit to load.
         tokens : tuple
@@ -83,8 +66,8 @@ class TFBind8Scorer(Proxy):
             Write a progress line to the log every this many training batches
             (0 turns it off).
         top_k : int
-            In "exact" mode, track how many of the true top-k sequences have
-            been sampled so far.
+            Track how many of the true top-k sequences have been sampled so far
+            (0 turns it off).
         max_log_batch : int
             Batches larger than this (the 1000-sequence test set, evaluator
             runs) are scored but not counted in the progress line.
@@ -97,22 +80,14 @@ class TFBind8Scorer(Proxy):
 
         dataset = TFBind8Dataset.from_hub(revision=revision)
 
-        if mode == "offline":
-            data = TFBind8DesignBenchProtocol().build_input(dataset).data
-            table = self._fit_ridge(
-                list(data["sequence"]), list(data["normalized_e_score"]), ridge_alpha
-            )
-        elif mode == "exact":
-            protocol = TFBind8DesignBenchProtocol(min_percentile=0.0, max_percentile=100.0)
-            data = protocol.build_input(dataset).data
-            table = torch.full((N_SEQS,), float("nan"), dtype=torch.float64)
-            for seq, y in zip(data["sequence"], data["normalized_e_score"]):
-                table[seq_to_index(seq)] = y
-            assert not torch.isnan(table).any(), "Full table is missing sequences"
-        else:
-            raise ValueError(f"mode must be 'offline' or 'exact', got {mode!r}")
+        # Full table: the true score of every 8-mer
+        protocol = TFBind8DesignBenchProtocol(min_percentile=0.0, max_percentile=100.0)
+        data = protocol.build_input(dataset).data
+        table = torch.full((N_SEQS,), float("nan"), dtype=torch.float64)
+        for seq, y in zip(data["sequence"], data["normalized_e_score"]):
+            table[seq_to_index(seq)] = y
+        assert not torch.isnan(table).any(), "Full table is missing sequences"
 
-        self.mode = mode
         # One score per possible 8-mer, so __call__ is a pure lookup.
         self.table = table.to(device=self.device, dtype=self.float)
         self.pows = 4 ** torch.arange(SEQ_LEN - 1, -1, -1, device=self.device)
@@ -131,26 +106,10 @@ class TFBind8Scorer(Proxy):
         self._window = []  # scores since the last progress line
         self._best = float("-inf")
         self._seen = torch.zeros(N_SEQS, dtype=torch.bool, device=self.device)
-        # True top-k only exists in exact mode (offline must not read it)
-        self.top_k = top_k if mode == "exact" else 0
+        self.top_k = top_k
         if self.top_k:
             self._top_mask = torch.zeros(N_SEQS, dtype=torch.bool, device=self.device)
             self._top_mask[self.table.topk(top_k).indices] = True
-
-    @staticmethod
-    def _fit_ridge(seqs, ys, alpha) -> torch.Tensor:
-        """Closed-form ridge on position-wise one-hot features.
-
-        Trains on the offline sequences only, then predicts all 65,536.
-        """
-        feats = torch.cat([all_onehot(), torch.ones(N_SEQS, 1, dtype=torch.float64)], 1)
-        idx = torch.tensor([seq_to_index(s) for s in seqs])
-        X = feats[idx]
-        y = torch.tensor(ys, dtype=torch.float64)
-        reg = alpha * torch.eye(X.shape[1], dtype=torch.float64)
-        reg[-1, -1] = 0.0  # don't shrink the bias
-        w = torch.linalg.solve(X.T @ X + reg, X.T @ y)
-        return feats @ w
 
     def states_to_tokens(self, states) -> torch.Tensor:
         """(batch, seq_len * 5) one-hot states -> (batch, seq_len) tokens in 0..4."""

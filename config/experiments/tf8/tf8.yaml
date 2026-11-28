@@ -15,7 +15,6 @@ env:
 
 # Proxy: exact lookup, with a sharp reward
 proxy:
-  mode: exact
   reward_function: exponential
   reward_function_kwargs:
     beta: 20

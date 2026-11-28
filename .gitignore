@@ -2,6 +2,7 @@
 gflownet-env/
 designbench-env/
 wandb/
+myresults/
 
 __pycache__/
 .idea/
