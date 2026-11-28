@@ -107,4 +107,3 @@ class BidirectionalSequence(SequenceBase):
         
         return self.state, action, valid
 
-
