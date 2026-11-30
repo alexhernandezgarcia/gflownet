@@ -1,9 +1,11 @@
 # @package _global_
 # Uniform-reward sanity check for categorical (sequential subset) trees.
 #
-# With R(tree) = 1 for every tree, trajectory balance gives Z = number of trees,
-# so the learned log Z must converge to log(number of trees). Any other value
-# means some trees are unreachable or reachable by several trajectories.
+# With R(tree) = 1 for every terminal tree, the theoretical partition
+# function Z equals the number of distinct reachable terminal states.
+# Under exact trajectory balance, the learned log Z should therefore
+# equal log(number of trees), assuming a one-to-one correspondence
+# between valid trees and reachable terminal states.
 #
 # Default setup: max_depth 1, n_categories [4, 3, 2] -> 2^(k-1) - 1 splits per
 # feature: 7 + 3 + 1 = 11 trees, so log Z -> log 11 = 2.398 (depth 2: 659 trees,
@@ -11,6 +13,9 @@
 # tests/gflownet/envs/test_tree_categorical.py.
 #
 #   python train.py +experiments=tree/categorical_uniform_tree
+
+
+
 
 defaults:
   - override /env: tree/tree
