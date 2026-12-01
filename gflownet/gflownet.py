@@ -55,6 +55,7 @@ class GFlowNetAgent:
         logger,
         evaluator,
         state_flow=None,
+        local_search=None,
         use_context=False,
         replay_sampling="permutation",
         train_sampling="permutation",
@@ -111,6 +112,9 @@ class GFlowNetAgent:
         state_flow : dict, optional
             State flow config dictionary. See `gflownet.yaml:state_flow` for details. By
             default None.
+        local_search : gflownet.utils.local_search.LocalSearch, optional
+            Local search of the terminating states of the forward trajectories. See
+            `gflownet.yaml:local_search` for details. By default None.
         use_context : bool, optional
             Whether the logger will use its context in metrics names. Formerly the
             `active_learning: bool` flag. By default False.
@@ -298,6 +302,11 @@ class GFlowNetAgent:
         # Evaluator
         self.evaluator = evaluator
         self.evaluator.set_agent(self)
+
+        # Local search
+        self.local_search = local_search
+        if self.local_search is not None:
+            self.local_search.set_agent(self)
 
         self.n_train_steps = optimizer.n_train_steps
         self.batch_size = optimizer.batch_size
@@ -725,6 +734,19 @@ class GFlowNetAgent:
             envs = [env for env in envs if not env.done]
         times["forward_actions"] = time.time() - t0_forward
 
+        # LOCAL SEARCH FORWARD trajectories
+        t0_local_search = time.time()
+        if self.local_search is not None and train and len(batch_forward) > 0:
+            batch_local_search = self.local_search.sample_batch(batch_forward)
+        else:
+            batch_local_search = Batch(
+                env=self.env,
+                proxy=self.proxy,
+                device=self.device,
+                float_type=self.float,
+            )
+        times["local_search_actions"] = time.time() - t0_local_search
+
         # TRAIN BACKWARD trajectories
         t0_train = time.time()
         batch_train = Batch(
@@ -890,7 +912,13 @@ class GFlowNetAgent:
 
         # Merge forward and backward batches
         batch = batch.merge(
-            [batch_forward, batch_train, batch_replay_reward, batch_replay_loss]
+            [
+                batch_forward,
+                batch_local_search,
+                batch_train,
+                batch_replay_reward,
+                batch_replay_loss,
+            ]
         )
 
         times["all"] = time.time() - t0_all
