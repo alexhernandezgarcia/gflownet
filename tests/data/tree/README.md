@@ -144,6 +144,50 @@ This writes 80/20 stratified splits for seeds 1-5, matching
 - `--transform quantile` — per-feature empirical-CDF transform, fit on the
   training split only. Writes to `<name>_quantile/` so both variants coexist.
 
+## Synthetic categorical and mixed datasets
+
+Small classification datasets with a known generating rule, to check that the
+categorical and mixed nodes find the true tree. Each has 500 samples, 5% of
+labels flipped, and 80/20 stratified splits for seeds 1-5. Categorical
+features are integer codes `0..k-1`.
+
+| name | node type | features | rule (y = 1 iff) | tests |
+|---|---|---|---|---|
+| `synthetic_cat/cat_single` | `categorical_sequential` | color (4), size (3), shape (3) | color == blue | one subset split; `x <= t` on the codes needs 2, since blue (1) sits between red (0) and green (2) |
+| `synthetic_cat/cat_subset` | `categorical_sequential` | same | color in {red, green} | one subset split of several categories |
+| `synthetic_cat/cat_depth2` | `categorical_sequential` | same | color == blue and size == small | depth 2, ancestor constraints on categories |
+| `synthetic_mixed/mixed_numeric` | `mixed` | color (4), size (3); age (integers 20-80), income (floats in [0, 1)) | age <= 50 | one numeric split, the categorical features carry no signal |
+| `synthetic_mixed/mixed_subset` | `mixed` | same | color in {red, green} | one subset split, the numeric features carry no signal |
+| `synthetic_mixed/mixed_depth2` | `mixed` | same | color in {red, green} and age <= 50 | depth 2, one split of each type |
+
+Color codes are red=0, blue=1, green=2, yellow=3, and size codes are small=0,
+medium=1, large=2. `shape` (synthetic_cat) and `size` and `income`
+(synthetic_mixed) are pure noise.
+
+Regenerate with:
+
+```bash
+python tests/data/tree/synthetic_cat/prepare_synthetic_cat.py
+python tests/data/tree/synthetic_mixed/prepare_synthetic_mixed.py
+```
+
+The scripts write next to themselves, wherever they are run from.
+
+Notes:
+
+- Integer codes look numeric, so the categorical columns of a mixed dataset
+  must be given explicitly, e.g.
+  `"env.node_kwargs.categorical_features=[color,size]"`. Only the other
+  columns are min-max scaled (fitted on the training rows); with
+  `node_type: categorical_sequential` no column is scaled.
+- In `synthetic_mixed`, the training rows always contain age 20 and 80
+  (checked by the script), so `age <= 50` maps exactly to the threshold 0.5
+  of the discrete grid with `n_thresholds: 9`.
+- Train with `config/experiments/tree/categorical_classification_tree.yaml`
+  or `config/experiments/tree/mixed_classification_tree.yaml`. The
+  docstring of `prepare_synthetic_mixed.py` gives the full command for a
+  mixed run.
+
 ## Loose files
 
 `iris.csv` at this level is a legacy single-split copy of the iris dataset

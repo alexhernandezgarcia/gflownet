@@ -56,6 +56,7 @@ from gflownet.envs.composite.base import CompositeBase
 from gflownet.envs.tree.categorical_node import DecisionTreeNodeCategoricalSequential
 from gflownet.envs.tree.discrete_choice_node import DecisionTreeNodeDiscreteChoice
 from gflownet.envs.tree.discrete_node import DecisionTreeNodeDiscrete
+from gflownet.envs.tree.mixed_node import DecisionTreeNodeMixed
 from gflownet.envs.tree.node import DecisionTreeNode
 from gflownet.utils.common import tfloat
 
@@ -64,6 +65,7 @@ _NODE_CLASSES = {
     "discrete": DecisionTreeNodeDiscrete,
     "discrete_choice": DecisionTreeNodeDiscreteChoice,
     "categorical_sequential": DecisionTreeNodeCategoricalSequential, # handles categorical features with subset splits (x in L), L built one category at a time
+    "mixed": DecisionTreeNodeMixed, # numeric (x <= t, discrete thresholds) and categorical (x in L) features in the same tree
 }
 
 
@@ -190,6 +192,7 @@ class Tree(CompositeBase):
 
         # Categorical nodes need to know which columns hold category codes
         is_categorical = getattr(_NODE_CLASSES.get(node_type), "is_categorical", False)
+        is_mixed = getattr(_NODE_CLASSES.get(node_type), "is_mixed", False)
         if self.X_train is not None:
             # Derive features from dataset if not explicitly provided
             if "features" not in node_kwargs or node_kwargs["features"] == None:
@@ -199,9 +202,16 @@ class Tree(CompositeBase):
                 else:
                     node_kwargs["features"] = [f"x{i}" for i in range(n_features)]
             # Categorical columns (0-based): all of them for a categorical node,
-            # none otherwise
+            # node_kwargs["categorical_features"] (names or indices) for a mixed
+            # node, none otherwise
             if is_categorical:
                 cat_columns = list(range(self.X_train.shape[1]))
+            elif is_mixed:
+                names = list(node_kwargs["features"])
+                cat_columns = sorted(
+                    names.index(f) if f in names else int(f)
+                    for f in node_kwargs.get("categorical_features") or []
+                )
             else:
                 cat_columns = []
             num_columns = [
@@ -221,7 +231,8 @@ class Tree(CompositeBase):
                         self.X_test[:, num_columns]
                     )
             # Derive the number of categories per feature from the codes
-            # 0..k-1 present in the data, if not explicitly provided
+            # 0..k-1 present in the data, if not explicitly provided (None for
+            # the numeric features of a mixed node)
             if cat_columns and node_kwargs.get("n_categories") is None:
                 X_all = self.X_train
                 if self.X_test is not None:
@@ -435,7 +446,7 @@ class Tree(CompositeBase):
                 ):  # Check if space available for child and child not exists yet
                     # A categorical node needs a feature with >= 2 categories
                     # left after its ancestors' splits
-                    if self.is_categorical and not self.node_env.can_split(
+                    if (self.is_categorical or self.is_mixed) and not self.node_env.can_split(
                         self._get_available_categories(child, state)
                     ):
                         continue
@@ -514,7 +525,12 @@ class Tree(CompositeBase):
         upper = float(self.node_env.threshold_max)
 
         feature_idx = self.node_env.get_feature(state[k])
-        if feature_idx is None:
+        # No bounds before the feature is chosen, nor for a categorical feature
+        # of a mixed node (its split is a subset, constrained by the available
+        # categories instead)
+        if feature_idx is None or (
+            self.is_mixed and self.is_categorical_feature(feature_idx)
+        ):
             return (lower, upper)
 
         current = k
@@ -576,8 +592,15 @@ class Tree(CompositeBase):
         """True if the nodes split on categorical features (``x in L``)."""
         return getattr(self.node_env, "is_categorical", False)
 
+    @property
+    def is_mixed(self) -> bool:
+        """True if the nodes can split on numeric and categorical features."""
+        return getattr(self.node_env, "is_mixed", False)
+
     def is_categorical_feature(self, feature_idx: int) -> bool:
         """True if splits on ``feature_idx`` (1-based) are ``x in L``."""
+        if self.is_mixed:
+            return self.node_env.is_categorical_feature(feature_idx)
         return self.is_categorical
 
     def goes_left(
@@ -586,14 +609,20 @@ class Tree(CompositeBase):
         """
         Split rule shared by the env, the proxy and the evaluation code:
         delegated to categorical nodes (``x in L``), ``x <= t``
-        otherwise. ``feature_idx`` (1-based) is unused by these rules.
+        otherwise. For a mixed node the rule depends on the feature, so
+        ``feature_idx`` (1-based, as in the feature Choice) is required.
         """
+        if self.is_mixed:
+            assert feature_idx is not None, "A mixed tree needs the feature."
+            return self.node_env.goes_left(values, split_value, feature_idx)
         if self.is_categorical:
             return self.node_env.goes_left(values, split_value)
         return values <= split_value
 
     def format_split(self, split_value, feature_idx: int) -> str:
         """Text of a split for plots, e.g. ``"<= 0.30"`` or ``"in {0,2}"``."""
+        if self.is_mixed:
+            return self.node_env.format_split(split_value, feature_idx)
         if self.is_categorical:
             return self.node_env.format_split(split_value)
         return f"<= {split_value:.2f}"
@@ -654,7 +683,15 @@ class Tree(CompositeBase):
             and self._node_exists(active, state)
             and not self._node_is_done(active, state)
         ):
-            if self.is_categorical:
+            if self.is_mixed:
+                # The feature (hence the kind of split) may not be chosen yet:
+                # publish both kinds of constraints
+                self.node_env.set_available_categories(
+                    self._get_available_categories(active, state)
+                )
+                lower, upper = self._get_threshold_bounds(active, state)
+                self.node_env.set_threshold_bounds(lower, upper)
+            elif self.is_categorical:
                 self.node_env.set_available_categories(
                     self._get_available_categories(active, state)
                 )
