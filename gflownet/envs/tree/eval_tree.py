@@ -152,7 +152,9 @@ def route_to_leaves(state: Dict, X: np.ndarray, node_env) -> Dict[int, np.ndarra
             continue
         if k in splits:
             feature, threshold = splits[k]
-            if getattr(node_env, "is_categorical", False):
+            if getattr(node_env, "is_mixed", False):
+                to_left = node_env.goes_left(X[indices, feature], threshold, feature + 1)
+            elif getattr(node_env, "is_categorical", False):
                 to_left = node_env.goes_left(X[indices, feature], threshold)
             else:
                 to_left = X[indices, feature] <= threshold
@@ -528,6 +530,17 @@ def main():
         help="Path to the dataset CSV/PKL file.",
     )
     parser.add_argument(
+        "--config",
+        type=str,
+        default=None,
+        help="Hydra config.yaml of the training run. The Tree env is rebuilt "
+        "from it, so that the node type (discrete thresholds, categorical, "
+        "mixed) and the data scaling match training. Defaults to "
+        "<run dir>/.hydra/config.yaml, the run dir being the parent of the "
+        "samples folder. Without a config, a continuous node and MinMax "
+        "scaling of all the columns are assumed.",
+    )
+    parser.add_argument(
         "--alpha_value",
         type=float,
         default=0.1,
@@ -557,8 +570,38 @@ def main():
 
     print(f"  Loaded {len(states)} trees")
 
+    # Rebuild the training env from the run's config if there is one: its
+    # node_env decodes the node states as during training (e.g. a threshold
+    # index of a discrete_choice node instead of a raw value) and its data are
+    # scaled as during training (only the numeric columns)
+    config_path = (
+        Path(args.config)
+        if args.config is not None
+        else samples_path.parent.parent / ".hydra" / "config.yaml"
+    )
+    train_env = None
+    if config_path.exists():
+        from hydra.utils import instantiate
+        from omegaconf import OmegaConf
+
+        print(f"  Rebuilding the Tree env from {config_path}")
+        train_env = instantiate(
+            OmegaConf.load(config_path).env, data_path=args.data_path
+        )
+    elif args.config is not None:
+        raise FileNotFoundError(config_path)
+    else:
+        print(
+            "  No training config found: assuming a continuous node and "
+            "scaling all the columns"
+        )
+
     # Load dataset
-    X_train, y_train, X_test, y_test = load_and_scale_dataset(args.data_path)
+    if train_env is not None:
+        X_train, y_train = train_env.X_train, train_env.y_train
+        X_test, y_test = train_env.X_test, train_env.y_test
+    else:
+        X_train, y_train, X_test, y_test = load_and_scale_dataset(args.data_path)
     n_classes = len(np.unique(y_train))
     n_features = X_train.shape[1]
     alpha = np.ones(n_classes) * args.alpha_value
@@ -581,7 +624,10 @@ def main():
     else:
         features = [f"x{i}" for i in range(n_features)]
 
-    node_env = DecisionTreeNode(features=features)
+    if train_env is not None:
+        node_env = train_env.node_env
+    else:
+        node_env = DecisionTreeNode(features=features)
 
     # Recompute log-posteriors consistently (the saved energies may use
     # different reward_function scaling)
