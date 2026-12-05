@@ -1,0 +1,69 @@
+# @package _global_
+# The configuration of grid/corners with local search (LS-GFN). The forward batch is
+# reduced so that the trajectories per iteration are as many as in grid/corners.
+
+defaults:
+  - /gflownet/local_search: ls_gfn
+  - override /env: grid
+  - override /gflownet: trajectorybalance
+  - override /loss: trajectorybalance
+  - override /proxy: box/corners
+  - override /logger: wandb
+
+# Environment
+env:
+  n_dim: 2
+  length: 20
+  max_increment: 1
+  max_dim_per_action: 1
+
+# Buffer
+buffer:
+  test:
+    type: all
+
+# GFlowNet hyperparameters
+gflownet:
+  random_action_prob: 0.1
+  optimizer:
+    batch_size:
+      forward: 12
+    lr: 0.0001
+    z_dim: 16
+    lr_z_mult: 100
+    n_train_steps: 3000
+
+# Policy
+policy:
+  forward:
+    type: mlp
+    n_hid: 128
+    n_layers: 2
+  backward:
+    shared_weights: True
+
+# WandB
+logger:
+  do:
+    online: False
+  lightweight: True
+  project_name: "grid"
+  run_name: "20x20 LS-GFN"
+  tags: 
+    - gflownet
+    - grid
+    - corners
+    - localsearch
+
+# Evaluator
+evaluator:
+  first_it: True
+  period: 500
+  n: 1000
+  checkpoints_period: 500
+
+
+# Hydra
+hydra:
+  run:
+    dir: ${user.logdir.root}/grid/corners_ls_gfn/${now:%Y-%m-%d_%H-%M-%S_%f}
