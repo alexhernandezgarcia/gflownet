@@ -350,9 +350,8 @@ class Ising(GFlowNetEnv):
         Converts a human-readable string representing a state into a state as a list of
         positions.
         """
-        readable = readable.replace("\n", "").replace("[", "").replace("]", "")
-        readable = readable.replace("  ", " ")
-        state = [int(el) for el in readable.strip().split(" ")]
+        readable = readable.replace("[", "").replace("]", "")
+        state = [int(el) for el in readable.split()]
         return np.array(state).reshape((self.length,) * self.n_dim)
 
     def state2readable(self, state: Optional[List] = None, alphabet={}):
