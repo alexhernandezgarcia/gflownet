@@ -361,4 +361,4 @@ class Ising(GFlowNetEnv):
         representing a state.
         """
         state = self._get_state(state)
-        return str(state)
+        return np.array2string(state, threshold=np.inf)
