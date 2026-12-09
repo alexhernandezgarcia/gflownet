@@ -255,10 +255,17 @@ class BaseBuffer:
         # to load lists with inf values correctly
         converter = lambda x: ast.literal_eval(x.replace("inf", "2e308"))
 
+        # ast.literal_eval cannot read array-valued states; fall back for lists.
+        def samples_converter(x):
+            try:
+                return self.env.readable2state(x)
+            except Exception:
+                return converter(x)
+
         replay = pd.read_csv(
             path,
             index_col=0,
-            converters={"samples": converter, "trajectories": converter},
+            converters={"samples": samples_converter, "trajectories": converter},
         )
         replay.replace(float("nan"), None, inplace=True)
         return replay
