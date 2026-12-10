@@ -103,15 +103,15 @@ class DecisionTreeNodeMixed(DecisionTreeNodeCategoricalSequential):
 
         self.categorical_indices = sorted(
             {names.index(f) if f in names else int(f) for f in categorical_features}
-        ) # get the index of the categorical features
+        )  # get the index of the categorical features
 
         assert all(0 <= j < self.n_features for j in self.categorical_indices)
 
         if self.categorical_indices:
-            assert n_categories is not None and len(n_categories) == self.n_features, (
-                "n_categories must have one entry per feature."
-            ) # If any feature is categorical, we want to make sure the caller pass n_categories,
-            #None can be entered for numeric features
+            assert (
+                n_categories is not None and len(n_categories) == self.n_features
+            ), "n_categories must have one entry per feature."  # If any feature is categorical, we want to make sure the caller pass n_categories,
+            # None can be entered for numeric features
             missing = [
                 features[j] for j in self.categorical_indices if n_categories[j] is None
             ]
@@ -120,19 +120,13 @@ class DecisionTreeNodeMixed(DecisionTreeNodeCategoricalSequential):
         self.n_categories = [
             int(n_categories[j]) if j in self.categorical_indices else 0
             for j in range(self.n_features)
-        ] # this go through all features and set the number of categories for categorical features and 0 for numeric features
-
-
+        ]  # this go through all features and set the number of categories for categorical features and 0 for numeric features
 
         assert all(self.n_categories[j] >= 1 for j in self.categorical_indices)
         self.max_categories = max(
             [self.n_categories[j] for j in self.categorical_indices] or [1]
         )
         assert self.max_categories <= self.MAX_CATEGORIES
-
-
-
-
 
         # thresholds (as in DecisionTreeNodeDiscreteChoice)
         assert n_thresholds >= 2, "n_thresholds must be >= 2."
@@ -145,9 +139,6 @@ class DecisionTreeNodeMixed(DecisionTreeNodeCategoricalSequential):
         )
         self._tb_lower: float = self.cell_min
         self._tb_upper: float = self.cell_max
-
-
-
 
         # the three stages
         self.stage_feature = 0
@@ -165,9 +156,6 @@ class DecisionTreeNodeMixed(DecisionTreeNodeCategoricalSequential):
         Stack.__init__(
             self, subenvs=tuple([self.feature, self.threshold, self.category]), **kwargs
         )
-
-
-
 
     # Threshold sub-environment and values, as in the numeric node
     # (DecisionTreeNodeDiscreteChoice)
@@ -322,13 +310,12 @@ class DecisionTreeNodeMixed(DecisionTreeNodeCategoricalSequential):
     # Constraints set by the Tree: threshold bounds (numeric features) and
     # available categories (categorical features)
 
-    #called just before building a node by the tree
+    # called just before building a node by the tree
     def set_threshold_bounds(self, lower: float, upper: float) -> None:
         self._tb_lower = float(lower)
         self._tb_upper = float(upper)
 
-
-    #when moving to a new node threshold bounds are reset to full interval
+    # when moving to a new node threshold bounds are reset to full interval
     def clear_threshold_bounds(self) -> None:
         """Resets both the threshold bounds and the available categories."""
         self._tb_lower = self.cell_min
@@ -345,7 +332,7 @@ class DecisionTreeNodeMixed(DecisionTreeNodeCategoricalSequential):
 
     # Forward step and mask
 
-    #overiding the bookkeeping of the Stack to handle the mixed node logic
+    # overiding the bookkeeping of the Stack to handle the mixed node logic
 
     def step(
         self, action: Tuple, skip_mask_check: bool = False
@@ -366,8 +353,12 @@ class DecisionTreeNodeMixed(DecisionTreeNodeCategoricalSequential):
             return self.state, action, valid
         # A stage EOS was executed and the Stack moved to stage active + 1
         if active == self.stage_feature:
-            stage = self._split_stage(self.get_feature()) # return the stage of the split (1 or 2) depending on the feature type
-            self._set_active_subenv(stage) # active stage that will let us know which subenv to use for the next step
+            stage = self._split_stage(
+                self.get_feature()
+            )  # return the stage of the split (1 or 2) depending on the feature type
+            self._set_active_subenv(
+                stage
+            )  # active stage that will let us know which subenv to use for the next step
             # The split stage starts from its source and not done (its done flag
             # may be stale if the node was set done and then undone)
             self.subenvs[stage].set_state(self._get_substate(self.state, stage), False)
@@ -448,12 +439,6 @@ class DecisionTreeNodeMixed(DecisionTreeNodeCategoricalSequential):
             self._apply_constraints(state=self.state)
         return self._format_mask(mask, relevant)
 
-
-
-
-
-
-
     def get_valid_actions(
         self,
         mask: Optional[List[bool]] = None,
@@ -482,11 +467,6 @@ class DecisionTreeNodeMixed(DecisionTreeNodeCategoricalSequential):
             )
         ]
 
-
-
-
-
-
     def get_parents(
         self,
         state: Optional[Dict] = None,
@@ -510,13 +490,6 @@ class DecisionTreeNodeMixed(DecisionTreeNodeCategoricalSequential):
             parents.append(parent)
         idx_unique = self._get_unique_idx_of_subenv(relevant)
         return parents, [self._pad_action(a, idx_unique) for a in actions_subenv]
-
-
-
-
-
-
-
 
     def step_backwards(
         self, action: Tuple, skip_mask_check: bool = False

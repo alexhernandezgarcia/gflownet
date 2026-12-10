@@ -150,7 +150,9 @@ def test__categorical_node__skips_stage_1(node):
 def test__numeric_stage_actions_invalid_for_categorical_feature(node):
     node.reset()
     _run(node, [(0, COLOR), (0, -1)])
-    assert all(a[0] == node._get_unique_idx_of_subenv(2) for a in node.get_valid_actions())
+    assert all(
+        a[0] == node._get_unique_idx_of_subenv(2) for a in node.get_valid_actions()
+    )
     _, _, valid = node.step(_act(node, 1, 1))
     assert not valid
 
@@ -158,7 +160,9 @@ def test__numeric_stage_actions_invalid_for_categorical_feature(node):
 def test__subset_actions_invalid_for_numeric_feature(node):
     node.reset()
     _run(node, [(0, AGE), (0, -1)])
-    assert all(a[0] == node._get_unique_idx_of_subenv(1) for a in node.get_valid_actions())
+    assert all(
+        a[0] == node._get_unique_idx_of_subenv(1) for a in node.get_valid_actions()
+    )
 
 
 # Backward
@@ -202,7 +206,12 @@ def test__backward_from_set_done_state_then_other_feature_type(node):
     _run(node, [(0, AGE), (0, -1), (1, 1), (1, -1)])
     state = deepcopy(node.state)
     node.set_state(state, done=True)
-    for a in [_act(node, 1, -1), _act(node, 1, 1), _act(node, 0, -1), _act(node, 0, AGE)]:
+    for a in [
+        _act(node, 1, -1),
+        _act(node, 1, 1),
+        _act(node, 0, -1),
+        _act(node, 0, AGE),
+    ]:
         _, _, valid = node.step_backwards(a)
         assert valid
     assert node.is_source()

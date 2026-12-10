@@ -38,35 +38,38 @@ class SubsetSequential(GFlowNetEnv):
     # Helpers
     @staticmethod
     def members(state: List[int]) -> List[int]:
-        return [c for c, bit in enumerate(state) if bit] # return a list of the indices of the elements that are in the subset (i.e., where the bit is 1)
+        return [
+            c for c, bit in enumerate(state) if bit
+        ]  # return a list of the indices of the elements that are in the subset (i.e., where the bit is 1)
 
     def get_action_space(self) -> List[Tuple]:
-        return [(c + 1,) for c in range(self.n_options)] + [self.eos] # action 1 is to add element 0, action 2 is to add element 1, ..., action n_options is to add element n_options-1, and action n_options+1 is to STOP
+        return [(c + 1,) for c in range(self.n_options)] + [
+            self.eos
+        ]  # action 1 is to add element 0, action 2 is to add element 1, ..., action n_options is to add element n_options-1, and action n_options+1 is to STOP
 
     def get_mask_invalid_actions_forward(
         self, state: Optional[List[int]] = None, done: Optional[bool] = None
     ) -> List[bool]:
         """
-             Returns a list of length the action space with values:
-            - True if the forward action is invalid from the current state.
-            - False otherwise.
+         Returns a list of length the action space with values:
+        - True if the forward action is invalid from the current state.
+        - False otherwise.
         """
         state = self._get_state(state)
         done = self._get_done(done)
         if done:
-            return [True] * self.action_space_dim # mask all action
+            return [True] * self.action_space_dim  # mask all action
         members = self.members(state)
         last = members[-1] if members else -1
-        mask = [c <= last for c in range(self.n_options)] # create list by checking condition c <= last
-        mask.append(len(members) == 0)  # len(members) == 0) is true when the subset is empty so it appends True to mask if the subset is empty so the eos action is masked
+        mask = [
+            c <= last for c in range(self.n_options)
+        ]  # create list by checking condition c <= last
+        mask.append(
+            len(members) == 0
+        )  # len(members) == 0) is true when the subset is empty so it appends True to mask if the subset is empty so the eos action is masked
         # STOP needs a non-empty subset
         # mask for the empty state is [False, False, False, False, True]
         return mask
-
-
-
-
-
 
     def get_parents(
         self,
@@ -76,7 +79,6 @@ class SubsetSequential(GFlowNetEnv):
     ) -> Tuple[List, List]:
         # Returns (list of parent states, list of actions parent -> state).
         # Here there is always at most one parent (canonical increasing order).
-
 
         state = self._get_state(state)
         done = self._get_done(done)
@@ -98,7 +100,6 @@ class SubsetSequential(GFlowNetEnv):
 
         # Action that adds element c is (c + 1,).
         return [parent], [(members[-1] + 1,)]
-
 
     """
 members = self.members([0, 1, 0, 1])   # [1, 3]
@@ -124,11 +125,8 @@ return [parent], [(members[-1] + 1,)]   # ([[0, 1, 0, 0]], [(4,)])
             self.done = True
             return self.state, action, True
         self.state[action[0] - 1] = 1
-        
+
         return self.state, action, True
-
-
-
 
     def _get_max_trajectory_length(self) -> int:
         return self.n_options + 1

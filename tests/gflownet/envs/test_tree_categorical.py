@@ -154,9 +154,7 @@ def _valid_adds(tree):
 def _valid_features(tree):
     """1-based feature indices that are valid actions in the current state."""
     return {
-        a[2]
-        for a in tree.get_valid_actions()
-        if a[0] == 0 and a[1] == 0 and a[2] != -1
+        a[2] for a in tree.get_valid_actions() if a[0] == 0 and a[1] == 0 and a[2] != -1
     }
 
 

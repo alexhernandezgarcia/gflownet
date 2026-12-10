@@ -72,7 +72,9 @@ def main():
             train_idx, test_idx = next(sss.split(X, y))
             df = pd.concat(
                 [
-                    X.iloc[train_idx].assign(**{"class": y[train_idx], "Split": "train"}),
+                    X.iloc[train_idx].assign(
+                        **{"class": y[train_idx], "Split": "train"}
+                    ),
                     X.iloc[test_idx].assign(**{"class": y[test_idx], "Split": "test"}),
                 ],
                 ignore_index=True,

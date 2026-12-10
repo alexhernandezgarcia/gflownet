@@ -113,7 +113,9 @@ def _start(tree, node_idx, feature_idx):
 
 
 def _valid_options(tree, stage):
-    return {a[2] for a in tree.get_valid_actions() if a[:2] == (0, stage) and a[2] != -1}
+    return {
+        a[2] for a in tree.get_valid_actions() if a[:2] == (0, stage) and a[2] != -1
+    }
 
 
 # Counting trees

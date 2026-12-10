@@ -105,12 +105,14 @@ def main():
             train_ages = X["age"].iloc[train_idx]
             # The scaler is fitted on the training rows: without both ends of
             # the age range there, age <= 50 would not map to x <= 0.5.
-            assert train_ages.min() == AGE_MIN and train_ages.max() == AGE_MAX, (
-                f"{name}_{seed}: training rows miss age {AGE_MIN} or {AGE_MAX}"
-            )
+            assert (
+                train_ages.min() == AGE_MIN and train_ages.max() == AGE_MAX
+            ), f"{name}_{seed}: training rows miss age {AGE_MIN} or {AGE_MAX}"
             df = pd.concat(
                 [
-                    X.iloc[train_idx].assign(**{"class": y[train_idx], "Split": "train"}),
+                    X.iloc[train_idx].assign(
+                        **{"class": y[train_idx], "Split": "train"}
+                    ),
                     X.iloc[test_idx].assign(**{"class": y[test_idx], "Split": "test"}),
                 ],
                 ignore_index=True,

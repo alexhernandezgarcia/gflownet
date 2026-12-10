@@ -153,7 +153,9 @@ def route_to_leaves(state: Dict, X: np.ndarray, node_env) -> Dict[int, np.ndarra
         if k in splits:
             feature, threshold = splits[k]
             if getattr(node_env, "is_mixed", False):
-                to_left = node_env.goes_left(X[indices, feature], threshold, feature + 1)
+                to_left = node_env.goes_left(
+                    X[indices, feature], threshold, feature + 1
+                )
             elif getattr(node_env, "is_categorical", False):
                 to_left = node_env.goes_left(X[indices, feature], threshold)
             else:

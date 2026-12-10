@@ -49,6 +49,7 @@ from gflownet.envs.composite.stack import Stack
 from gflownet.envs.tree.subset_sequential import SubsetSequential
 from gflownet.utils.common import copy
 
+
 class DecisionTreeNodeCategoricalSequential(Stack):
 
     # Read by the Tree (and proxy) to route samples with the node's goes_left
@@ -79,14 +80,16 @@ class DecisionTreeNodeCategoricalSequential(Stack):
             f"{len(features)} features."
         )  # making sure if we have n features then for each features we have an associated categories number
         assert all(k >= 1 for k in n_categories), "Every feature needs a category."
-        assert max(n_categories) <= self.MAX_CATEGORIES, (
-            f"At most {self.MAX_CATEGORIES} categories per feature are supported."
-        )
+        assert (
+            max(n_categories) <= self.MAX_CATEGORIES
+        ), f"At most {self.MAX_CATEGORIES} categories per feature are supported."
 
         self.features = features
         self.n_features = len(features)
         self.n_categories = n_categories
-        self.max_categories = max(n_categories) # so if there is a feature with 3 categories and another with 5 categories, max_categories will be 5
+        self.max_categories = max(
+            n_categories
+        )  # so if there is a feature with 3 categories and another with 5 categories, max_categories will be 5
         # and the subset stage has 5 slots, but for the 2nd feature only 3 can be added, the rest will be masked
 
         self.stage_feature = 0
@@ -106,7 +109,7 @@ class DecisionTreeNodeCategoricalSequential(Stack):
         return [set(range(k)) for k in self.n_categories]
 
     # Sub-environments
-    @property # function decorator to make a method behave like an attribute, so that we can access it like an attribute without parentheses
+    @property  # function decorator to make a method behave like an attribute, so that we can access it like an attribute without parentheses
     def feature_env(self) -> Choice:
         """Returns the Choice sub-environment used for feature selection."""
         return self.subenvs[self.stage_feature]
@@ -146,7 +149,7 @@ class DecisionTreeNodeCategoricalSequential(Stack):
         # e.g. {0, 2} -> 1 + 4 = 5
         return sum(1 << int(c) for c in categories)
 
-    #read-only functions of a state: they take a state, read part of it,
+    # read-only functions of a state: they take a state, read part of it,
 
     # State helpers , during the training we need to know which feature and category is selected, so we need to extract them from the state
     def get_feature(self, state: Optional[Dict] = None) -> Optional[int]:
@@ -159,7 +162,9 @@ class DecisionTreeNodeCategoricalSequential(Stack):
         # if state is None, use the env's current state (self.state).
         # Here the state is the whole node, e.g.
         #   {'_active': 1, 0: [2], 1: [1, 0, 0, 0]}
-        state = self._get_state(state) # from base.py to get the state of the env here the node
+        state = self._get_state(
+            state
+        )  # from base.py to get the state of the env here the node
 
         # _get_substate (gflownet/envs/composite/base.py, inherited via Stack):
         # extracts the state of one sub-env from the node state.
@@ -177,7 +182,7 @@ class DecisionTreeNodeCategoricalSequential(Stack):
         # self.features[i - 1] to get the name).
         return feature_state[0]
 
-    '''
+    """
     node state = {'_active': 1, 0: [2], 1: [1, 0, 0, 0]}
     _get_substate(state, 0) → [2]
     is_source([2])?          → no  ([0] would be the source)
@@ -187,7 +192,7 @@ class DecisionTreeNodeCategoricalSequential(Stack):
     valid action are over the features (1,2,3) and L is not started yet
     feature state = [0]   →  valid next actions: (0, 0, 1), (0, 0, 2), (0, 0, 3)
                                               color      size       shape
-    '''
+    """
 
     def get_category(self, state: Optional[Dict] = None) -> Optional[int]:
         """
@@ -202,8 +207,8 @@ class DecisionTreeNodeCategoricalSequential(Stack):
         # '_active' = which stage of the Stack is being built (0 = feature,
         # 1 = subset). If we are still in the feature stage (active < 1), L has
         # not started.
-        if state.get("_active", 0) < self.stage_category: # stage_category is 1
-            return None # still at feature stage
+        if state.get("_active", 0) < self.stage_category:  # stage_category is 1
+            return None  # still at feature stage
 
         # Extract the SubsetSequential sub-state: state[1], one bit per category
         bits = self._get_substate(state, self.stage_category)
@@ -250,7 +255,11 @@ class DecisionTreeNodeCategoricalSequential(Stack):
 
     def format_split(self, split_value) -> str:
         """Short text of the split for plots, e.g. ``"in {0,2}"``."""
-        return "in {" + ",".join(map(str, sorted(self.mask_to_set(int(split_value))))) + "}"
+        return (
+            "in {"
+            + ",".join(map(str, sorted(self.mask_to_set(int(split_value)))))
+            + "}"
+        )
 
     # State conversion
     # Readable format: "Feature: color; Subset: 0,2"
@@ -265,7 +274,9 @@ class DecisionTreeNodeCategoricalSequential(Stack):
         feature_idx = self.get_feature(state)
         mask = self.get_category(state)
         feature_name = (
-            str(self.features[feature_idx - 1]) if feature_idx is not None else "<pending>"
+            str(self.features[feature_idx - 1])
+            if feature_idx is not None
+            else "<pending>"
         )
         subset = (
             ",".join(map(str, sorted(self.mask_to_set(mask))))
@@ -305,7 +316,7 @@ class DecisionTreeNodeCategoricalSequential(Stack):
         state[self.stage_category] = bits
         return state
 
-    # Category-constraint 
+    # Category-constraint
 
     def set_available_categories(self, available: List[Set[int]]) -> None:
         """Stores the available categories per feature for the next masks."""
@@ -334,9 +345,7 @@ class DecisionTreeNodeCategoricalSequential(Stack):
         # Only categories of A larger than the last one added (increasing order),
         # and never all of A (the right child must not be empty)
         return {
-            c + 1
-            for c in available
-            if c > last and members | {c} != set(available)
+            c + 1 for c in available if c > last and members | {c} != set(available)
         }
 
     def can_split(self, available: List[Set[int]]) -> bool:
@@ -349,17 +358,15 @@ class DecisionTreeNodeCategoricalSequential(Stack):
     def clear_threshold_bounds(self) -> None:
         self.clear_available_categories()
 
-    def apply_threshold_rescale(self, substate: Dict, lower: float, upper: float) -> Dict:
+    def apply_threshold_rescale(
+        self, substate: Dict, lower: float, upper: float
+    ) -> Dict:
         return substate
 
     def unapply_threshold_rescale(
         self, substate: Dict, lower: float, upper: float
     ) -> Dict:
         return substate
-
-
-
-
 
     def get_mask_invalid_actions_forward(
         self, state: Optional[Dict] = None, done: Optional[bool] = None
@@ -390,16 +397,12 @@ class DecisionTreeNodeCategoricalSequential(Stack):
         else:
             return mask
 
-
         #   [one-hot subenv idx (n_subenvs)] + [active subenv mask] + [padding].
         offset = self.n_subenvs
         for i, action in enumerate(choice.action_space):
             if action != choice.eos and action[0] in invalid:
                 mask[offset + i] = True
         return mask
-
-
-
 
     def get_valid_actions(
         self,
@@ -417,6 +420,3 @@ class DecisionTreeNodeCategoricalSequential(Stack):
         return super().get_valid_actions(
             mask=mask, state=state, done=done, backward=backward
         )
-
-
-

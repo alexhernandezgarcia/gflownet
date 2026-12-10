@@ -64,8 +64,8 @@ _NODE_CLASSES = {
     "continuous": DecisionTreeNode,
     "discrete": DecisionTreeNodeDiscrete,
     "discrete_choice": DecisionTreeNodeDiscreteChoice,
-    "categorical_sequential": DecisionTreeNodeCategoricalSequential, # handles categorical features with subset splits (x in L), L built one category at a time
-    "mixed": DecisionTreeNodeMixed, # numeric (x <= t, discrete thresholds) and categorical (x in L) features in the same tree
+    "categorical_sequential": DecisionTreeNodeCategoricalSequential,  # handles categorical features with subset splits (x in L), L built one category at a time
+    "mixed": DecisionTreeNodeMixed,  # numeric (x <= t, discrete thresholds) and categorical (x in L) features in the same tree
 }
 
 
@@ -446,7 +446,9 @@ class Tree(CompositeBase):
                 ):  # Check if space available for child and child not exists yet
                     # A categorical node needs a feature with >= 2 categories
                     # left after its ancestors' splits
-                    if (self.is_categorical or self.is_mixed) and not self.node_env.can_split(
+                    if (
+                        self.is_categorical or self.is_mixed
+                    ) and not self.node_env.can_split(
                         self._get_available_categories(child, state)
                     ):
                         continue
