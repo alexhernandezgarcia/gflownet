@@ -10,6 +10,7 @@ defaults:
 
 # Environment: TF Bind 8 sequences are exactly 8 letters
 env:
+  _target_: gflownet.envs.sequences.TF8_Sequence.TF8Sequence
   min_length: 8
   max_length: 8
 
@@ -62,7 +63,7 @@ evaluator:
   first_it: True
   period: 100
   n: 1000
-  checkpoints_period: 500
+  checkpoints_period: 100
 
 # Hydra
 hydra:

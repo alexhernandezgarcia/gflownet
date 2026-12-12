@@ -112,13 +112,13 @@ class TFBind8Scorer(Proxy):
             self._top_mask[self.table.topk(top_k).indices] = True
 
     def states_to_tokens(self, states) -> torch.Tensor:
-        """(batch, seq_len * 5) one-hot states -> (batch, seq_len) tokens in 0..4."""
+        """(batch, 8 * 5) one-hot states -> (batch, 8) tokens in 0..4."""
         states = torch.as_tensor(states, device=self.device)
         tokens = states.reshape(states.shape[0], -1, 5).argmax(dim=-1)
         if tokens.shape[1] != SEQ_LEN:
             raise ValueError(
                 f"Expected sequences of length {SEQ_LEN}, got {tokens.shape[1]}. "
-                "Set the environment's max length to 8."
+                "Set env.min_length=8 and env.max_length=8."
             )
         return tokens
 
