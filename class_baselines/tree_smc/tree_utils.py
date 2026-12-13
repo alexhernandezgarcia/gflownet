@@ -500,9 +500,11 @@ def get_children_id(node_id):
 
 
 class Param(object):
-    def __init__(self, alpha_split, beta_split):
+    def __init__(self, alpha_split, beta_split, max_depth=None):
         self.alpha_split = alpha_split
         self.beta_split = beta_split
+        # Nodes at depth >= max_depth never split (None: no limit)
+        self.max_depth = max_depth
 
 
 def get_filename_smc(settings):
@@ -945,6 +947,9 @@ class Tree(object):
         return (pred, pred_prob)
 
     def compute_psplit(self, node_id, param):
+        max_depth = getattr(param, 'max_depth', None)
+        if max_depth is not None and get_depth(node_id) >= max_depth:
+            return 0.0
         return param.alpha_split * math.pow(1 + get_depth(node_id), -param.beta_split)
     
     def compute_pnosplit(self, node_id, param):
@@ -1296,7 +1301,8 @@ def compute_entropy(cnts, alpha=0.0):
 
 
 def precompute(data, settings):
-    param = Param(settings.alpha_split, settings.beta_split)
+    param = Param(settings.alpha_split, settings.beta_split,
+                  getattr(settings, 'max_depth', None))
     cache_tmp = {}
     if settings.optype == 'class':
         param.alpha = settings.alpha

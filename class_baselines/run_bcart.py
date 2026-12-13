@@ -87,7 +87,9 @@ def make_settings(args, n_particles=None):
     ]
     if n_particles is not None:
         argv += ["--n_particles", str(n_particles), "--n_islands", "1"]
-    return parser.parse_args(argv)[0]
+    settings = parser.parse_args(argv)[0]
+    settings.max_depth = args.max_depth
+    return settings
 
 
 def make_data(B_train, y_train):
@@ -222,6 +224,13 @@ if __name__ == "__main__":
         help="Max posterior samples kept (by thinning) for bcart_mcmc.",
     )
     parser.add_argument("--particles", type=int, default=1000, help="SMC particles.")
+    parser.add_argument(
+        "--max-depth",
+        type=int,
+        default=None,
+        help="Maximum tree depth (the root is at depth 0): nodes at this depth "
+        "never split. Default: no limit.",
+    )
     parser.add_argument("--alpha-split", type=float, default=0.95)
     parser.add_argument("--beta-split", type=float, default=0.5)
     parser.add_argument(
@@ -249,6 +258,7 @@ if __name__ == "__main__":
                 "alpha_split": args.alpha_split,
                 "beta_split": args.beta_split,
                 "rho": args.rho,
+                "max_depth": args.max_depth,
             }
 
             results = []  # (method, snapshots, weights, params, runtime)
