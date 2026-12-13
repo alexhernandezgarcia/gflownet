@@ -1151,6 +1151,13 @@ class GFlowNetEnv:
         """
         return copy(state)
 
+    def share_caches(self, other: "GFlowNetEnv") -> None:
+        """
+        Shares the caches of ``other``, another instance of the same environment,
+        with this one. By default, environments have no caches to share.
+        """
+        pass
+
     def copy(self):
         # return self.__class__(**self.__dict__)
         return deepcopy(self)

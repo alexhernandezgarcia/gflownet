@@ -149,6 +149,13 @@ class DecisionTreeNodeCategoricalSequential(Stack):
         # e.g. {0, 2} -> 1 + 4 = 5
         return sum(1 << int(c) for c in categories)
 
+    def copy_state(self, state: Dict) -> Dict:
+        """
+        Structured copy of a node state, replacing the generic deepcopy of the
+        base class: the values are scalars or flat lists of scalars.
+        """
+        return {k: v[:] if isinstance(v, list) else v for k, v in state.items()}
+
     # read-only functions of a state: they take a state, read part of it,
 
     # State helpers , during the training we need to know which feature and category is selected, so we need to extract them from the state

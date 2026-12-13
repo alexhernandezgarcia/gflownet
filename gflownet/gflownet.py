@@ -708,6 +708,8 @@ class GFlowNetAgent:
         if len(self.env_cache) < nb_env_instances:
             nb_new_instances_needed = nb_env_instances - len(self.env_cache)
             new_instances = [self.env_maker() for _ in range(nb_new_instances_needed)]
+            for env in new_instances:
+                env.share_caches(self.env)
             self.env_cache.extend(new_instances)
 
         # Return the requested instances

@@ -360,9 +360,9 @@ class Batch:
                 if len(self.trajectories[env.id]) == 1:
                     self.parents.append(env.copy_state(self.source["state"]))
                 else:
-                    self.parents.append(
-                        env.copy_state(self.states[self.trajectories[env.id][-2]])
-                    )
+                    # The states in the batch are not modified, so the previous
+                    # state is not copied again
+                    self.parents.append(self.states[self.trajectories[env.id][-2]])
                 # Add forward logp for current action, or a placeholder (2.0) if it
                 # was not provided (it will be recomputed at loss time)
                 if logp is not None:
@@ -391,19 +391,20 @@ class Batch:
                 if idx_prev is not None and logp_rev is not None:
                     self.logprobs_backward[idx_prev] = logp_rev
                     self.logprobs_backward_avail[idx_prev] = True
-            # Collect masks if needed
+            # Collect masks if needed. If forward, the state added to the batch is a
+            # copy of env.state: passing env.state itself spares the environment from
+            # applying, then restoring, the constraints of a different state.
+            state_mask = self.states[-1] if backward else env.state
             if self.collect_forwards_masks:
                 self.masks_invalid_actions_forward.append(
-                    env.get_mask_invalid_actions_forward(self.states[-1], self.done[-1])
+                    env.get_mask_invalid_actions_forward(state_mask, self.done[-1])
                 )
             else:
                 self.masks_invalid_actions_forward.append(None)
 
             if self.collect_backwards_masks:
                 self.masks_invalid_actions_backward.append(
-                    env.get_mask_invalid_actions_backward(
-                        self.states[-1], self.done[-1]
-                    )
+                    env.get_mask_invalid_actions_backward(state_mask, self.done[-1])
                 )
             else:
                 self.masks_invalid_actions_backward.append(None)
