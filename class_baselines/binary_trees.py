@@ -27,12 +27,35 @@ def binarize_quantiles(
     B_* are boolean matrices with one column per (feature, threshold) pair
     (True iff x[feature] <= threshold) and thresholds lists those pairs.
     Duplicate quantiles (from repeated values) are collapsed.
+
+    Thresholds that do not give a new split of the train samples are dropped:
+    a threshold at or above the feature's maximum (all samples on the same
+    side), and a threshold with no train value between it and the previous
+    kept threshold (the same split again). For example, the quantiles of a
+    0/1 column can be 0, an interpolated value such as 0.37, and 1: only 0 is
+    kept. Without this, several thresholds would give the same column, so the
+    same partition would be several trees, and it would get more posterior
+    mass than it should.
     """
     quantiles = np.linspace(0, 1, thresholds_per_feature + 2)[1:-1]
     thresholds = []
     for feat in range(X_train.shape[1]):
-        for thr in np.unique(np.quantile(X_train[:, feat], quantiles)):
+        values = X_train[:, feat]
+        previous = None
+        for thr in np.unique(np.quantile(values, quantiles)):
+            column = values <= thr
+            if column.all():
+                continue
+            if previous is not None and np.array_equal(column, previous):
+                continue
             thresholds.append((feat, float(thr)))
+            previous = column
+    if not thresholds:
+        return (
+            np.zeros((X_train.shape[0], 0), dtype=bool),
+            np.zeros((X_test.shape[0], 0), dtype=bool),
+            thresholds,
+        )
     B_train = np.stack([X_train[:, f] <= t for f, t in thresholds], axis=1)
     B_test = np.stack([X_test[:, f] <= t for f, t in thresholds], axis=1)
     return B_train, B_test, thresholds
