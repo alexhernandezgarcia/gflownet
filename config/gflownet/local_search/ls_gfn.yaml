@@ -1,0 +1,8 @@
+_target_: gflownet.utils.local_search.LocalSearch
+
+# Number of revisions of each terminating state (I)
+n_revisions: 7
+# Number of actions undone in a revision (K)
+n_backtrack: 3
+# Criterion to accept a revision: deterministic, stochastic
+filtering: deterministic
