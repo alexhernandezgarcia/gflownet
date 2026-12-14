@@ -116,10 +116,17 @@ def route_to_leaves(state: Dict, X: np.ndarray, node_env) -> Dict[int, np.ndarra
         Terminal tree state from the composite Tree env.
     X : np.ndarray
         Data matrix, shape (n_samples, n_features).
-    node_env : DecisionTreeNode
-        The node environment for interpreting node substates.
+    node_env : DecisionTreeNode or Tree
+        The node environment for interpreting node substates, or the training
+        Tree env, which is required with ``threshold_mode="node"`` (a threshold
+        then depends on the training samples that reach the node, so it is
+        always computed from the Tree's training data, whatever ``X`` is).
     """
     from gflownet.envs.tree.tree import Tree
+
+    tree_env = node_env if isinstance(node_env, Tree) else None
+    if tree_env is not None:
+        node_env = tree_env.node_env
 
     max_nodes = len(state["_dones"])
 
@@ -132,7 +139,11 @@ def route_to_leaves(state: Dict, X: np.ndarray, node_env) -> Dict[int, np.ndarra
         if not (0 <= k < max_nodes and state["_dones"][k] == 1):
             continue
         feature_idx = node_env.get_feature(state[k])
-        threshold = node_env.get_threshold(state[k])
+        threshold = (
+            tree_env.get_split_value(k, state)
+            if tree_env is not None
+            else node_env.get_threshold(state[k])
+        )
         if feature_idx is None or threshold is None:
             raise ValueError(
                 "Reached node with no feature or threshold to split on, "
@@ -627,7 +638,12 @@ def main():
         features = [f"x{i}" for i in range(n_features)]
 
     if train_env is not None:
-        node_env = train_env.node_env
+        # With threshold_mode="node", routing needs the Tree (see route_to_leaves)
+        node_env = (
+            train_env
+            if getattr(train_env, "threshold_mode", "grid") == "node"
+            else train_env.node_env
+        )
     else:
         node_env = DecisionTreeNode(features=features)
 

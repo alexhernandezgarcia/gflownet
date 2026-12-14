@@ -6,7 +6,9 @@ for the policy as a flat vector with a per-node block structure:
 
     [ idle_flag | node_0_block | node_1_block | ... | node_{max_nodes-1}_block ]
 
-where each node block is [exists, done, active, node_env_policy_encoding] and
+where each node block is [exists, done, active, node_env_policy_encoding],
+optionally followed by data-aware features (``data_aware_features`` of the env:
+sample fraction and class proportions, or target mean/std for regression), and
 node indices follow a heap layout (children of node k are at 2k + 1 and
 2k + 2). This module treats each node block as a token, augments it with
 learned positional and structural (depth, left/right side) embeddings, and
@@ -157,7 +159,8 @@ class TreeTransformerPolicy(Policy):
 
     def __init__(self, config, env, device, float_precision, base=None):
         self.max_nodes = env.max_nodes
-        self.per_node_dim = 3 + env.node_env.policy_input_dim
+        # [exists, done, active, node_env_policy, data_features (optional)]
+        self.per_node_dim = env.per_node_policy_dim
         assert env.policy_input_dim == 1 + self.max_nodes * self.per_node_dim, (
             "Tree policy input layout does not match the expected "
             "[idle | per-node blocks] structure."

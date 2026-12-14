@@ -14,7 +14,8 @@ A DecisionTreeNodeMixed is a Stack of three stages:
 Only one of stages 1 and 2 is used by a node, the other one stays at its source:
 
 - numeric feature:      stage 0 -> stage 1 -> done (the threshold EOS ends the node)
-- categorical feature:  stage 0 -> stage 2 -> done (stage 1 is skipped and the category EOS ends the node)
+- categorical feature:  stage 0 -> stage 2 -> done (stage 1 is skipped and the
+  category EOS ends the node)
 
 States are those of the Stack, where ``"_active"`` is the current stage. A done
 numeric node has ``"_active" == 1`` and a done categorical node has
@@ -64,6 +65,8 @@ class DecisionTreeNodeMixed(DecisionTreeNodeCategoricalSequential):
         n_thresholds: int = 9,
         cell_min: float = 0.0,
         cell_max: float = 1.0,
+        feature_thresholds: Optional[Sequence] = None,
+        relative_thresholds: bool = False,
         **kwargs,
     ):
         """
@@ -95,32 +98,60 @@ class DecisionTreeNodeMixed(DecisionTreeNodeCategoricalSequential):
 
         cell_min, cell_max : float
             Range of the (min-max scaled) numeric features.
+
+        feature_thresholds : Sequence, optional
+            Candidate thresholds of each numeric feature, one sorted sequence per
+            feature (None for categorical features), in the same order as
+            ``features``. If given, they replace the shared grid of
+            ``n_thresholds`` values: option ``i`` of the threshold Choice means
+            the ``i``-th threshold of the chosen feature. Built from the
+            training data by the Tree with ``threshold_mode="data"`` (midpoints
+            between consecutive distinct values), so that every threshold gives
+            a different split. A feature has at most ``n_thresholds``
+            thresholds, and fewer if it has fewer distinct values: k distinct
+            values give at most k - 1 thresholds, and the options above them
+            are masked. For example, a binary (0/1) feature has a single
+            threshold, 0.5. A numeric feature without thresholds (constant in
+            the data) cannot be chosen.
+
+        relative_thresholds : bool
+            If True (Tree with ``threshold_mode="node"``), option ``i`` of the
+            threshold Choice (``i <= n_thresholds``) means the ``i``-th
+            candidate threshold of the node, computed by the Tree from the
+            training samples that reach the node. Its value depends on the
+            node's ancestors, so the node alone cannot give it:
+            ``get_threshold`` raises for a numeric feature, and the value
+            is obtained with ``Tree.get_split_value``. The valid options are
+            published by the Tree with ``set_valid_thresholds``.
         """
 
         self.features = features
         self.n_features = len(features)
         names = list(features)
 
+        # Indices of the categorical features
         self.categorical_indices = sorted(
             {names.index(f) if f in names else int(f) for f in categorical_features}
-        )  # get the index of the categorical features
+        )
 
         assert all(0 <= j < self.n_features for j in self.categorical_indices)
 
+        # With categorical features, n_categories is required, with one entry per
+        # feature (None for the numeric ones)
         if self.categorical_indices:
             assert (
                 n_categories is not None and len(n_categories) == self.n_features
-            ), "n_categories must have one entry per feature."  # If any feature is categorical, we want to make sure the caller pass n_categories,
-            # None can be entered for numeric features
+            ), "n_categories must have one entry per feature."
             missing = [
                 features[j] for j in self.categorical_indices if n_categories[j] is None
             ]
             assert not missing, f"n_categories is missing for: {missing}"
 
+        # Number of categories of each feature, 0 for the numeric ones
         self.n_categories = [
             int(n_categories[j]) if j in self.categorical_indices else 0
             for j in range(self.n_features)
-        ]  # this go through all features and set the number of categories for categorical features and 0 for numeric features
+        ]
 
         assert all(self.n_categories[j] >= 1 for j in self.categorical_indices)
         self.max_categories = max(
@@ -133,6 +164,8 @@ class DecisionTreeNodeMixed(DecisionTreeNodeCategoricalSequential):
         self.n_thresholds = n_thresholds
         self.cell_min = float(cell_min)
         self.cell_max = float(cell_max)
+        # Evenly spaced thresholds strictly inside (cell_min, cell_max). With
+        # min-max scaled features, (0, 1): step = 1 / (n_thresholds + 1)
         step = (self.cell_max - self.cell_min) / (self.n_thresholds + 1)
         self._threshold_values = self.cell_min + step * np.arange(
             1, self.n_thresholds + 1
@@ -140,15 +173,49 @@ class DecisionTreeNodeMixed(DecisionTreeNodeCategoricalSequential):
         self._tb_lower: float = self.cell_min
         self._tb_upper: float = self.cell_max
 
+        # Per-feature thresholds, or None for the shared grid
+        self._feature_thresholds: Optional[List[Optional[np.ndarray]]] = None
+
+        n_threshold_options = self.n_thresholds
+        threshold_labels = [f"{v:.6g}" for v in self._threshold_values]
+        self.relative_thresholds = bool(relative_thresholds)
+        if self.relative_thresholds:
+            assert (
+                feature_thresholds is None
+            ), "relative_thresholds and feature_thresholds are exclusive."
+            threshold_labels = [f"q{i}" for i in range(1, n_threshold_options + 1)]
+        if feature_thresholds is not None:
+            assert (
+                len(feature_thresholds) == self.n_features
+            ), "feature_thresholds must have one entry per feature."
+            # One sorted array of thresholds per numeric feature, None for the
+            # categorical ones
+            self._feature_thresholds = [
+                (
+                    None
+                    if j in self.categorical_indices
+                    else np.sort(np.asarray(feature_thresholds[j] or [], dtype=float))
+                )
+                for j in range(self.n_features)
+            ]
+            # Most thresholds of any numeric feature (1 if there is none)
+            n_threshold_options = max(
+                [len(v) for v in self._feature_thresholds if v is not None] or [1]
+            )
+            threshold_labels = [f"t{i}" for i in range(1, n_threshold_options + 1)]
+        self.n_threshold_options = n_threshold_options
+        # Valid threshold options (1-based) of each numeric feature at the node
+        # being built, published by the Tree with threshold_mode "data" or "node" (None:
+        # no data constraint, only the bounds apply)
+        self._valid_thresholds: Optional[List[Optional[Set[int]]]] = None
+
         # the three stages
         self.stage_feature = 0
         self.stage_threshold = 1
         self.stage_category = 2
         self.feature = Choice(self.features, **kwargs)
 
-        self.threshold = Choice(
-            options=[f"{v:.6g}" for v in self._threshold_values], **kwargs
-        )
+        self.threshold = Choice(options=threshold_labels, **kwargs)
         self.category = SubsetSequential(n_options=self.max_categories, **kwargs)
         self._available: List[Set[int]] = self._all_categories()
 
@@ -165,7 +232,69 @@ class DecisionTreeNodeMixed(DecisionTreeNodeCategoricalSequential):
 
     @property
     def threshold_values(self) -> np.ndarray:
+        """
+        The shared threshold grid. Not used with ``feature_thresholds`` or
+        ``relative_thresholds``.
+        """
         return self._threshold_values
+
+    @property
+    def has_feature_thresholds(self) -> bool:
+        return self._feature_thresholds is not None
+
+    def feature_threshold_values(self, feature_idx: int) -> np.ndarray:
+        """
+        Returns the candidate thresholds of a numeric feature.
+
+        Parameters
+        ----------
+        feature_idx : int
+            Index of the feature, 1-based (0 is reserved by the feature Choice).
+
+        Returns
+        -------
+        np.ndarray
+            The sorted candidate thresholds of the feature (``feature_thresholds``),
+            or the shared grid if there are no per-feature thresholds.
+        """
+        if self._feature_thresholds is None:
+            return self._threshold_values
+        return self._feature_thresholds[feature_idx - 1]
+
+    def _numeric_features_without_thresholds(
+        self, valid_thresholds: Optional[List[Optional[Set[int]]]] = None
+    ) -> Set[int]:
+        """
+        Numeric features (1-based) that cannot be split: no valid option in
+        ``valid_thresholds`` (by default, the ones published for the node being
+        built), or, without such data constraints, no candidate threshold.
+        """
+        if valid_thresholds is None:
+            valid_thresholds = self._valid_thresholds
+        numeric = [
+            j for j in range(self.n_features) if j not in self.categorical_indices
+        ]
+        if valid_thresholds is not None:
+            return {j + 1 for j in numeric if not valid_thresholds[j]}
+        if self._feature_thresholds is None:
+            return set()
+        return {j + 1 for j in numeric if len(self._feature_thresholds[j]) == 0}
+
+    def set_valid_thresholds(self, valid: List[Optional[Set[int]]]) -> None:
+        """
+        Sets the valid threshold options of the node being built.
+
+        Called by the Tree with ``threshold_mode`` "data" or "node": the valid
+        options are those that split the training samples reaching the node,
+        one per gap between their distinct values.
+
+        Parameters
+        ----------
+        valid : list
+            One entry per feature: the set of valid 1-based threshold options of
+            a numeric feature, or None for a categorical feature.
+        """
+        self._valid_thresholds = [None if v is None else set(v) for v in valid]
 
     @property
     def threshold_min(self) -> float:
@@ -228,14 +357,56 @@ class DecisionTreeNodeMixed(DecisionTreeNodeCategoricalSequential):
             return self.get_category(state)
         if self._get_active_subenv(state) < self.stage_threshold:
             return None
+        option = self.get_threshold_option(state)
+        if option is None:
+            return None
+        if self.relative_thresholds:
+            raise RuntimeError(
+                "With relative thresholds, the value of a threshold depends on "
+                "the node's ancestors: use Tree.get_split_value(k, state)."
+            )
+        values = self.feature_threshold_values(feature_idx)
+        return float(values[option - 1])
+
+    def get_threshold_option(self, state: Optional[Dict] = None) -> Optional[int]:
+        """
+        Returns the option chosen in the threshold Choice of a numeric node.
+
+        Parameters
+        ----------
+        state : dict, optional
+            A state of the node. If None, ``self.state`` is used.
+
+        Returns
+        -------
+        int or None
+            The 1-based threshold option, or None if the feature is categorical
+            or is not chosen yet, or if the threshold is not set yet.
+        """
+        state = self._get_state(state)
+        feature_idx = self.get_feature(state)
+        if feature_idx is None or self.is_categorical_feature(feature_idx):
+            return None
+        if self._get_active_subenv(state) < self.stage_threshold:
+            return None
         threshold_state = self._get_substate(state, self.stage_threshold)
         if self.threshold_env.is_source(threshold_state):
             return None
-        return float(self._threshold_values[threshold_state[0] - 1])
+        return int(threshold_state[0])
 
-    def threshold_to_choice_idx(self, value: float) -> int:
-        """1-based index of the discrete threshold nearest to ``value``."""
-        return int(np.argmin(np.abs(self._threshold_values - value))) + 1
+    def threshold_to_choice_idx(
+        self, value: float, feature_idx: Optional[int] = None
+    ) -> int:
+        """
+        1-based index of the threshold nearest to ``value``, among the
+        thresholds of ``feature_idx`` if per-feature thresholds are used.
+        """
+        values = (
+            self.feature_threshold_values(feature_idx)
+            if feature_idx is not None
+            else self._threshold_values
+        )
+        return int(np.argmin(np.abs(values - value))) + 1
 
     def goes_left(
         self, values: npt.NDArray, split_value, feature_idx: int
@@ -259,9 +430,56 @@ class DecisionTreeNodeMixed(DecisionTreeNodeCategoricalSequential):
         A node can split if there is a numeric feature, or a categorical feature
         with at least 2 available categories.
         """
-        if len(self.categorical_indices) < self.n_features:
+        return self.can_split_with(available, None)
+
+    def can_split_with(
+        self,
+        available: List[Set[int]],
+        valid_thresholds: Optional[List[Optional[Set[int]]]],
+    ) -> bool:
+        """
+        Returns True if the node can be split, given its available categories
+        and valid thresholds.
+
+        As ``can_split``, but a numeric feature only counts if it has at
+        least one valid threshold.
+
+        Parameters
+        ----------
+        available : list
+            One set per categorical feature: the categories available at the
+            node.
+        valid_thresholds : list or None
+            The valid threshold options of each feature, as in
+            ``set_valid_thresholds``. If None, all the thresholds of each
+            feature are valid (no constraint from the samples reaching the
+            node).
+
+        Returns
+        -------
+        bool
+            True if there is a numeric feature with at least one valid
+            threshold, or a categorical feature with at least 2 available
+            categories.
+        """
+        if valid_thresholds is None:
+            # Not the thresholds published for the node being built
+            valid_thresholds = (
+                None
+                if self._feature_thresholds is None
+                else [
+                    None if v is None else set(range(1, len(v) + 1))
+                    for v in self._feature_thresholds
+                ]
+            )
+        n_numeric = self.n_features - len(self.categorical_indices)
+        if valid_thresholds is None:
+            no_threshold = set()
+        else:
+            no_threshold = self._numeric_features_without_thresholds(valid_thresholds)
+        if n_numeric > len(no_threshold):
             return True
-        return super().can_split(available)
+        return DecisionTreeNodeCategoricalSequential.can_split(self, available)
 
     # Readable format, with the active stage first (the feature can be selected
     # while its EOS is not taken yet, i.e. still in stage 0):
@@ -275,6 +493,10 @@ class DecisionTreeNodeMixed(DecisionTreeNodeCategoricalSequential):
         if feature_idx is None:
             return stage + "Feature: <pending>; Split: <pending>"
         name = str(self.features[feature_idx - 1])
+        if self.relative_thresholds and not self.is_categorical_feature(feature_idx):
+            option = self.get_threshold_option(state)
+            threshold = f"#{option}" if option is not None else "<pending>"
+            return stage + f"Feature: {name}; Threshold: {threshold}"
         value = self.get_threshold(state)
         if self.is_categorical_feature(feature_idx):
             subset = (
@@ -303,8 +525,12 @@ class DecisionTreeNodeMixed(DecisionTreeNodeCategoricalSequential):
             for c in value.split(","):
                 bits[int(c)] = 1
             state[self.stage_category] = bits
+        elif value.startswith("#"):
+            state[self.stage_threshold] = [int(value[1:])]
         else:
-            state[self.stage_threshold] = [self.threshold_to_choice_idx(float(value))]
+            state[self.stage_threshold] = [
+                self.threshold_to_choice_idx(float(value), feature_idx)
+            ]
         return state
 
     # Constraints set by the Tree: threshold bounds (numeric features) and
@@ -320,15 +546,33 @@ class DecisionTreeNodeMixed(DecisionTreeNodeCategoricalSequential):
         """Resets both the threshold bounds and the available categories."""
         self._tb_lower = self.cell_min
         self._tb_upper = self.cell_max
+        self._valid_thresholds = None
         self.clear_available_categories()
 
-    def _invalid_thresholds(self) -> Set[int]:
-        """1-based threshold options outside the active bounds."""
-        return {
+    def _invalid_thresholds(self, feature_idx: Optional[int] = None) -> Set[int]:
+        """
+        1-based threshold options outside the active bounds, plus, with
+        per-feature thresholds, the options that ``feature_idx`` does not have.
+        """
+        if self.relative_thresholds:
+            valid = set(range(1, self.n_threshold_options + 1))
+            if self._valid_thresholds is not None and feature_idx is not None:
+                valid = self._valid_thresholds[feature_idx - 1] or set()
+            return set(range(1, self.n_threshold_options + 1)) - valid
+        if self._feature_thresholds is None or feature_idx is None:
+            values = self._threshold_values
+        else:
+            values = self.feature_threshold_values(feature_idx)
+        invalid = {
             i + 1
-            for i, v in enumerate(self._threshold_values)
+            for i, v in enumerate(values)
             if v < self._tb_lower or v > self._tb_upper
         }
+        invalid |= set(range(len(values) + 1, self.n_threshold_options + 1))
+        if self._valid_thresholds is not None and feature_idx is not None:
+            valid = self._valid_thresholds[feature_idx - 1] or set()
+            invalid |= set(range(1, self.n_threshold_options + 1)) - valid
+        return invalid
 
     # Forward step and mask
 
@@ -353,12 +597,10 @@ class DecisionTreeNodeMixed(DecisionTreeNodeCategoricalSequential):
             return self.state, action, valid
         # A stage EOS was executed and the Stack moved to stage active + 1
         if active == self.stage_feature:
-            stage = self._split_stage(
-                self.get_feature()
-            )  # return the stage of the split (1 or 2) depending on the feature type
-            self._set_active_subenv(
-                stage
-            )  # active stage that will let us know which subenv to use for the next step
+            # Split stage (1 for a numeric feature, 2 for a categorical one),
+            # which becomes the active stage for the next steps
+            stage = self._split_stage(self.get_feature())
+            self._set_active_subenv(stage)
             # The split stage starts from its source and not done (its done flag
             # may be stale if the node was set done and then undone)
             self.subenvs[stage].set_state(self._get_substate(self.state, stage), False)
@@ -387,10 +629,10 @@ class DecisionTreeNodeMixed(DecisionTreeNodeCategoricalSequential):
             choice = self.feature_env
             invalid = {
                 j + 1 for j in self.categorical_indices if len(self._available[j]) < 2
-            }
+            } | self._numeric_features_without_thresholds()
         elif active == self.stage_threshold:
             choice = self.threshold_env
-            invalid = self._invalid_thresholds()
+            invalid = self._invalid_thresholds(self.get_feature(state))
         else:
             choice = self.category_env
             valid = self.valid_choice_indices(self.get_feature(state), state)

@@ -22,7 +22,8 @@ class TreeEvaluator(BaseEvaluator):
     Extra config keys (namespaced under ``tree_test`` in the yaml):
 
     - ``n_samples``: number of terminating trees to sample for the test pass.
-    - ``top_k_trees``: if > 0, also log top-k / top-1 metrics and plots.
+    - ``top_k_trees``: if > 0, also log top-k / top-1 metrics and plots. The
+      top trees are those with the highest log-posterior (the proxy's value).
     - ``alpha_value``: Dirichlet prior concentration used when drawing leaf
       class probabilities.
     - ``plot_top_k``: whether to also log figures of the top-k trees.
@@ -56,12 +57,19 @@ class TreeEvaluator(BaseEvaluator):
         batch, _ = self.gfn.sample_batch(n_forward=n_samples, train=False)
         states = batch.get_terminating_states()
 
+        # Log-posterior of each tree (the tree proxy's value), so that the
+        # top-k / top-1 trees are ranked by log-posterior as in the paper.
+        log_posteriors = (
+            self.gfn.proxy(self.gfn.env.states2proxy(states)).detach().cpu().numpy()
+        )
+
         result = self.gfn.env.test(
             states,
             alpha_value=alpha_value,
             top_k_trees=top_k_trees,
             plot_top_k=plot_top_k,
             seed=seed,
+            log_posteriors=log_posteriors,
         )
 
         metrics_dict = result.get("metrics", {})

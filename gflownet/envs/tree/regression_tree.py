@@ -117,6 +117,26 @@ class RegressionTree(Tree):
             if self.y_test is not None:
                 self.y_test = (self.y_test - self.y_mean_) / self.y_std_
 
+    # Data-aware policy features
+    @property
+    def data_feature_dim(self) -> int:
+        """
+        Number of data-aware features per node position: 0 if disabled,
+        otherwise 3 (sample fraction, mean and standard deviation of the
+        targets reaching the node).
+        It can be extended to more features in the future,
+        e.g. leaf depth, number of samples
+        """
+        return 3 if self.data_aware_features else 0
+
+    def _target_statistics(self, idx: npt.NDArray) -> npt.NDArray:
+        """
+        Mean and standard deviation of the (standardized, if ``scale_y``)
+        targets of the samples ``idx`` (non-empty).
+        """
+        y = self.y_train[idx]
+        return np.array([np.mean(y), np.std(y)])
+
     # =========================================================================
     # Normal-Inverse-Gamma leaf model
     # =========================================================================

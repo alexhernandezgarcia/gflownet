@@ -360,6 +360,344 @@ def test__routing__env_and_proxy_agree(mixed_csv):
         }
 
 
+# Data-driven thresholds (threshold_mode="data" and "node")
+
+
+@pytest.fixture
+def discrete_csv(tmp_path):
+    """color: categorical (3); pclass: integers 1-3; age: continuous; const: one value."""
+    rng = np.random.default_rng(0)
+    n = 50
+    df = pd.DataFrame(
+        {
+            "color": rng.integers(0, 3, n),
+            "pclass": rng.integers(1, 4, n),
+            "age": rng.uniform(20, 80, n),
+            "const": np.full(n, 7.0),
+        }
+    )
+    df.loc[:2, "color"] = [0, 1, 2]
+    df.loc[:2, "pclass"] = [1, 2, 3]
+    df["class"] = ((df["pclass"] == 1) | (df["age"] < 40)).astype(int)
+    df["Split"] = ["train"] * 40 + ["test"] * 10
+    path = tmp_path / "discrete.csv"
+    df.to_csv(path, index=False)
+    return path
+
+
+def _make_data_threshold_tree(path, max_depth, n_thresholds=4, mode="data"):
+    return Tree(
+        max_depth=max_depth,
+        node_type="mixed",
+        data_path=str(path),
+        threshold_mode=mode,
+        node_kwargs={"categorical_features": ["color"], "n_thresholds": n_thresholds},
+    )
+
+
+def _terminal_states(env):
+    """All terminal states reachable by a DFS over the valid forward actions."""
+    env.reset()
+    states = {}
+
+    def dfs(state, done):
+        if done:
+            states[env.state2readable(state)] = deepcopy(state)
+            return
+        env.set_state(deepcopy(state), done=False)
+        for action in env.get_valid_actions():
+            env.set_state(deepcopy(state), done=False)
+            next_state, _, valid = env.step(action)
+            assert valid
+            dfs(deepcopy(next_state), env.done)
+
+    dfs(deepcopy(env.source), False)
+    return list(states.values())
+
+
+def test__data_thresholds__midpoints_of_distinct_values():
+    assert np.allclose(Tree._data_thresholds(np.array([1, 2, 3, 3, 1]), 9), [1.5, 2.5])
+    assert len(Tree._data_thresholds(np.full(5, 7.0), 9)) == 0
+
+
+def test__data_thresholds__capped_at_quantiles():
+    values = np.arange(100, dtype=float)
+    thresholds = Tree._data_thresholds(values, 4)
+    assert len(thresholds) == 4
+    assert np.all(np.diff(thresholds) > 0)
+    # Close to the 20/40/60/80% quantiles
+    assert np.allclose(thresholds, [19.5, 39.5, 59.5, 79.5], atol=1.0)
+
+
+def test__data_thresholds__per_feature_values(discrete_csv):
+    env = _make_data_threshold_tree(discrete_csv, 1)
+    node = env.node_env
+    assert node.has_feature_thresholds
+    # pclass 1, 2, 3 scales to 0, 0.5, 1: two thresholds, one per gap
+    assert np.allclose(node.feature_threshold_values(2), [0.25, 0.75])
+    assert len(node.feature_threshold_values(3)) == 4  # age, capped
+    assert len(node.feature_threshold_values(4)) == 0  # const
+
+
+def test__data_thresholds__requires_mixed_node_and_data(discrete_csv):
+    with pytest.raises(ValueError):
+        Tree(
+            max_depth=1,
+            node_type="mixed",
+            threshold_mode="data",
+            node_kwargs={
+                "features": FEATURES,
+                "categorical_features": CATEGORICAL,
+                "n_categories": N_CATEGORIES,
+            },
+        )
+
+
+def test__data_thresholds__constant_feature_cannot_be_chosen(discrete_csv):
+    env = _make_data_threshold_tree(discrete_csv, 1)
+    for state in _terminal_states(env):
+        assert env.node_env.get_feature(state[0]) != 4
+
+
+def test__data_thresholds__every_depth1_tree_is_a_distinct_split(discrete_csv):
+    """With data thresholds, no two depth-1 trees split the training data alike."""
+    env = _make_data_threshold_tree(discrete_csv, 1)
+    states = _terminal_states(env)
+    splits = set()
+    for state in states:
+        feature = env.node_env.get_feature(state[0])
+        leaves = env._route_samples(state, env.X_train)
+        left = frozenset(leaves.get(1, []))
+        assert 0 < len(left) < len(env.X_train)  # no empty side
+        splits.add((feature, left))
+    assert len(splits) == len(states)
+    # color: 2^(3-1) - 1 = 3 subsets, pclass: 2, age: 4, const: 0
+    assert len(states) == 3 + 2 + 4
+
+
+def test__data_thresholds__grid_has_duplicate_splits(discrete_csv):
+    """The shared grid (default) gives several thresholds for the same pclass split."""
+    env = Tree(
+        max_depth=1,
+        node_type="mixed",
+        data_path=str(discrete_csv),
+        node_kwargs={"categorical_features": ["color"], "n_thresholds": 4},
+    )
+    pclass_splits = []
+    for state in _terminal_states(env):
+        if env.node_env.get_feature(state[0]) == 2:
+            leaves = env._route_samples(state, env.X_train)
+            pclass_splits.append(frozenset(leaves.get(1, [])))
+    assert len(pclass_splits) > len(set(pclass_splits))
+
+
+def _tree_partition(env, state):
+    """Structure and data partition of a tree: (node, feature, left samples) per node."""
+    idx = env._node_sample_indices(state)
+    parts = []
+    for k in env._get_done_nodes(state):
+        left = env.left_child_idx(k)
+        left_idx = idx.get(left)
+        if left_idx is None:  # leaf children beyond max depth
+            feature = env.node_env.get_feature(state[k])
+            split = env.get_split_value(k, state)
+            values = env.X_train[idx[k], feature - 1]
+            mask = np.asarray(env.goes_left(values, split, feature), dtype=bool)
+            left_idx = idx[k][mask]
+        parts.append(
+            (k, env.node_env.get_feature(state[k]), frozenset(left_idx.tolist()))
+        )
+    return frozenset(parts)
+
+
+@pytest.mark.parametrize("mode", ["data", "node"])
+def test__data_thresholds__depth2_no_empty_leaf_and_distinct_partitions(
+    discrete_csv, mode
+):
+    env = _make_data_threshold_tree(discrete_csv, 2, n_thresholds=3, mode=mode)
+    states = _terminal_states(env)
+    partitions = set()
+    for state in states:
+        leaves = env._route_samples(state, env.X_train)
+        assert all(len(v) > 0 for v in leaves.values()), leaves
+        partitions.add(_tree_partition(env, state))
+    assert len(partitions) == len(states)
+
+
+def test__data_thresholds__child_cannot_reuse_ancestor_threshold(discrete_csv):
+    # 9 thresholds: the threshold Choice must not have the size of the feature
+    # Choice (4), or both stages share one action index
+    env = _make_data_threshold_tree(discrete_csv, 2, n_thresholds=9)
+    env.reset()
+    # Root: pclass <= 0.25 (pclass == 1 on the left)
+    _build_numeric(env, 0, 2, 1)
+    available, valid = env._get_data_split_options(1, env.state)
+    assert valid[1] == set()  # a single pclass value left: no pclass split
+    available, valid = env._get_data_split_options(2, env.state)
+    assert valid[1] == {2}  # right: only pclass <= 0.75 is left
+
+
+AGES = np.array([22, 25, 31, 38, 44, 51, 57, 63, 70, 78], dtype=float)
+
+
+def _make_ages_tree(mode, max_depth=2, n_thresholds=4):
+    """One numeric feature (the ages above) and one binary categorical one."""
+    X = np.stack([AGES, np.arange(len(AGES)) % 2], axis=1)
+    return Tree(
+        max_depth=max_depth,
+        node_type="mixed",
+        X_train=X,
+        y_train=(AGES < 40).astype(int),
+        threshold_mode=mode,
+        node_kwargs={
+            "features": ["age", "flag"],
+            "categorical_features": ["flag"],
+            "n_thresholds": n_thresholds,
+        },
+    )
+
+
+def _scaled(ages):
+    return (np.asarray(ages, dtype=float) - AGES.min()) / (AGES.max() - AGES.min())
+
+
+def test__node_thresholds__computed_from_the_node_samples():
+    env = _make_ages_tree("node")
+    env.reset()
+    # Root: 9 midpoints, 4 kept at the 20/40/60/80% quantiles: 28, 41, 54, 66.5
+    _, root_valid = env._get_data_split_options(0, env.state)
+    assert root_valid[0] == {1, 2, 3, 4}
+    _build_numeric(env, 0, 1, 2)  # age <= 41
+    assert np.isclose(env.get_split_value(0, env.state), _scaled(41))
+    # Left child (22, 25, 31, 38): its own 3 midpoints, all valid
+    key, idx = env._path_samples(1, env.state)
+    assert sorted(AGES[idx]) == [22, 25, 31, 38]
+    assert np.allclose(env._node_candidates(key, idx)[0], _scaled([23.5, 28, 34.5]))
+    _, valid = env._get_data_split_options(1, env.state)
+    assert valid[0] == {1, 2, 3}
+    # Right child (44 ... 78): 5 midpoints, 4 kept at its own quantiles
+    _, valid = env._get_data_split_options(2, env.state)
+    assert valid[0] == {1, 2, 3, 4}
+
+
+def test__node_thresholds__same_option_differs_by_node():
+    env = _make_ages_tree("node")
+    env.reset()
+    _build_numeric(env, 0, 1, 2)  # age <= 41
+    _build_numeric(env, 1, 1, 1)  # left: option 1 -> 23.5
+    _build_numeric(env, 2, 1, 1)  # right: option 1 -> its own first candidate
+    assert np.isclose(env.get_split_value(1, env.state), _scaled(23.5))
+    assert env.get_split_value(2, env.state) > _scaled(41)
+    with pytest.raises(RuntimeError):
+        env.node_env.get_threshold(env.state[1])
+
+
+def test__node_thresholds__grid_and_data_cannot_split_22_from_25():
+    """The finest split of the left child exists only with per-node thresholds."""
+    for mode, expected in [("data", False), ("node", True)]:
+        env = _make_ages_tree(mode)
+        found = False
+        for state in _terminal_states(env):
+            # Trees that only split on age
+            if any(
+                env.node_env.get_feature(state[k]) != 1
+                for k in env._get_done_nodes(state)
+            ):
+                continue
+            leaves = env._route_samples(state, env.X_train)
+            if any(sorted(AGES[v]) == [22] for v in leaves.values()):
+                found = True
+                break
+        assert found == expected, mode
+
+
+def test__node_thresholds__env_proxy_and_eval_route_alike(discrete_csv):
+    from gflownet.envs.tree.eval_tree import route_to_leaves
+
+    env = _make_data_threshold_tree(discrete_csv, 2, n_thresholds=3, mode="node")
+    states = _terminal_states(env)
+    states = states[:: max(1, len(states) // 50)]  # about 50 trees
+    # Test data: the thresholds still come from the training samples
+    X_test = env.X_test
+    for state in states:
+        env_leaves = env._route_samples(state, X_test)
+        proxy_leaves = _route_samples_to_leaves(env, state, X_test)
+        eval_leaves = route_to_leaves(state, X_test, env)
+        expected = {k: sorted(v) for k, v in env_leaves.items() if len(v)}
+        assert {k: sorted(v) for k, v in proxy_leaves.items() if len(v)} == expected
+        assert {
+            k: sorted(v.tolist()) for k, v in eval_leaves.items() if len(v)
+        } == expected
+
+
+def test__test__top_trees_ranked_by_log_posterior():
+    """Tree.test picks the top-1 tree by log-posterior when it is given, and by
+    train accuracy otherwise."""
+    env = _make_ages_tree("node", max_depth=1)
+    states = _terminal_states(env)
+    accs = np.array(
+        [
+            env.test([s], top_k_trees=1, plot_top_k=False, seed=0)["metrics"][
+                "train_top_1_acc"
+            ]
+            for s in states
+        ]
+    )
+    assert accs.max() > accs.min()
+    # The leaf probabilities are drawn in order from the seed, so the tree
+    # checked is put first: its draw is then the same as when tested alone.
+    worst, best = int(np.argmin(accs)), int(np.argmax(accs))
+    order = [worst] + [i for i in range(len(states)) if i != worst]
+    # Give the least accurate tree the highest log-posterior
+    log_posteriors = np.zeros(len(states))
+    log_posteriors[0] = 1.0
+    metrics = env.test(
+        [states[i] for i in order],
+        top_k_trees=1,
+        plot_top_k=False,
+        seed=0,
+        log_posteriors=log_posteriors,
+    )["metrics"]
+    assert metrics["train_top_1_acc"] == accs[worst]
+    assert metrics["top_1_log_posterior"] == 1.0
+    assert np.isclose(metrics["mean_log_posterior"], 1.0 / len(states))
+    # Without log-posteriors: the most accurate tree
+    order = [best] + [i for i in range(len(states)) if i != best]
+    metrics = env.test(
+        [states[i] for i in order], top_k_trees=1, plot_top_k=False, seed=0
+    )["metrics"]
+    assert metrics["train_top_1_acc"] == accs[best]
+    assert "top_1_log_posterior" not in metrics
+    with pytest.raises(ValueError):
+        env.test(states, top_k_trees=1, log_posteriors=np.zeros(len(states) + 1))
+
+
+def test__node_thresholds__require_mixed_node_and_data():
+    with pytest.raises(ValueError):
+        Tree(
+            max_depth=1,
+            node_type="mixed",
+            threshold_mode="node",
+            node_kwargs={
+                "features": FEATURES,
+                "categorical_features": CATEGORICAL,
+                "n_categories": N_CATEGORIES,
+            },
+        )
+    with pytest.raises(ValueError):
+        Tree(max_depth=1, node_type="mixed", threshold_mode="bad")
+
+
+@pytest.fixture
+def env_node_thresholds_depth2(discrete_csv):
+    return _make_data_threshold_tree(discrete_csv, 2, n_thresholds=9, mode="node")
+
+
+@pytest.fixture
+def env_data_thresholds_depth2(discrete_csv):
+    return _make_data_threshold_tree(discrete_csv, 2)
+
+
 # Generic test suite
 
 
@@ -401,6 +739,24 @@ class TestTreeMixedDepth2(common.BaseTestsContinuous):
     @pytest.fixture(autouse=True)
     def setup(self, env_mixed_depth2):
         self.env = env_mixed_depth2
+        self.repeats = _REPEATS
+        self.n_states = _N_STATES
+        self.batch_size = _BATCH_SIZE
+
+
+class TestTreeMixedDataThresholdsDepth2(common.BaseTestsContinuous):
+    @pytest.fixture(autouse=True)
+    def setup(self, env_data_thresholds_depth2):
+        self.env = env_data_thresholds_depth2
+        self.repeats = _REPEATS
+        self.n_states = _N_STATES
+        self.batch_size = _BATCH_SIZE
+
+
+class TestTreeMixedNodeThresholdsDepth2(common.BaseTestsContinuous):
+    @pytest.fixture(autouse=True)
+    def setup(self, env_node_thresholds_depth2):
+        self.env = env_node_thresholds_depth2
         self.repeats = _REPEATS
         self.n_states = _N_STATES
         self.batch_size = _BATCH_SIZE

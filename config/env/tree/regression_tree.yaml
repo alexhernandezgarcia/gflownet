@@ -12,6 +12,10 @@ max_depth: 3
 # threshold-jitter clones. False = generic elementwise comparison
 # (rtol 1e-5 on raw threshold values).
 functional_isclose: True
+# Append per-node data statistics to the policy encoding of every node
+# position: fraction of training samples reaching it, plus class proportions
+# (classification) or mean/std of the targets (regression). Requires data.
+data_aware_features: False
 # Standardize the targets (zero mean, unit variance on the train split), as is
 # standard for Bayesian CART/BART. Keeps the marginal log-likelihood magnitude
 # small enough that exp(beta * log_posterior) rewards do not underflow to 0.

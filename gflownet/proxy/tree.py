@@ -51,7 +51,13 @@ def _route_samples_to_leaves(
         if not env._node_is_done(k, state):
             continue
         feature_idx = node_env.get_feature(state[k])
-        threshold = node_env.get_threshold(state[k])
+        # Through the Tree: with threshold_mode="node", a threshold depends on
+        # the training samples that reach the node
+        threshold = (
+            env.get_split_value(k, state)
+            if hasattr(env, "get_split_value")
+            else node_env.get_threshold(state[k])
+        )
         # A done node without a complete split stops the routing: samples
         # reaching it are treated as reaching a leaf
         if feature_idx is None or threshold is None:

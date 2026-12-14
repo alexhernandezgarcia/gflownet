@@ -12,9 +12,22 @@ max_depth: 3
 # threshold-jitter clones. False = generic elementwise comparison
 # (rtol 1e-5 on raw threshold values).
 functional_isclose: True
+# Append per-node data statistics to the policy encoding of every node
+# position: fraction of training samples reaching it, plus class proportions
+# (classification) or mean/std of the targets (regression). Requires data.
+data_aware_features: False
+# Candidate thresholds of the numeric features (mixed nodes only):
+#   grid: n_thresholds evenly spaced values in [0, 1], the same everywhere (default)
+#   data: per feature, from the training data (midpoints between distinct values,
+#         at most node_kwargs.n_thresholds, picked at quantiles)
+#   node: per node, the same from the training samples reaching the node. Option i
+#         is then a different threshold at each node, so this mode is mostly
+#         useful if the policy sees each node's data (e.g. data_aware_features).
+# With data and node, every tree is a distinct split of the data with no empty leaf.
+threshold_mode: grid
 # Example node_kwargs config
 # node_kwargs:
-#   features: 
+#   features:
 #     - "feature_a"
 #     - "feature_b"
 #     - "feature_c"

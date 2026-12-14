@@ -104,6 +104,8 @@ class Tree(CompositeBase):
         data_path: Optional[str] = None,
         scale_data: bool = True,
         functional_isclose: bool = True,
+        data_aware_features: bool = False,
+        threshold_mode: str = "grid",
         **kwargs,
     ):
         """
@@ -151,6 +153,38 @@ class Tree(CompositeBase):
             e.g. the replay-buffer duplicate check treats them as one tree.
             If False, the generic elementwise ``isclose`` of the base
             environment is used (rtol 1e-5 on raw threshold values).
+        data_aware_features : bool
+            If True, the policy block of every node position is extended with
+            statistics of the training samples that reach it (see
+            ``_node_data_features``): the fraction of training samples
+            and, for classification, the class proportions. Requires training
+            data. By default: False.
+        threshold_mode : str
+            Candidate thresholds of the numeric features of a mixed node:
+
+            - ``"grid"`` (default): the same ``n_thresholds`` evenly spaced
+              values in [0, 1] for every feature and every node, restricted by
+              the ancestors' thresholds on the same feature.
+            - ``"data"``: per feature, thresholds from the (scaled) training
+              data: the midpoints between consecutive distinct values, at most
+              ``n_thresholds`` of them, picked at evenly spaced quantiles (see
+              ``_data_thresholds``). The same at every node.
+            - ``"node"``: per node and feature, the same construction applied to
+              the training samples that reach the node: option ``i`` of the
+              threshold Choice is the ``i``-th candidate of the node, so its
+              value depends on the ancestors (see ``get_split_value``).
+              Every node has up to ``n_thresholds`` thresholds within its own
+              data, whatever its depth.
+
+            With ``"data"`` and ``"node"``, each node only allows splits of the
+            training samples that reach it into two non-empty parts, each
+            counted once: for a numeric feature, at most one threshold per gap
+            between the node's distinct values; for a categorical feature, only
+            the categories present at the node (see
+            ``_get_data_split_options``). Leaves whose samples cannot be
+            split are not expandable. Every tree then corresponds to a distinct
+            partition of the training data with no empty leaf. Both require
+            training data and a mixed node.
         """
         if max_depth < 1 or not isinstance(max_depth, int):
             warnings.warn(
@@ -241,6 +275,57 @@ class Tree(CompositeBase):
                     int(X_all[:, j].max()) + 1 if j in cat_columns else None
                     for j in range(X_all.shape[1])
                 ]
+
+        if threshold_mode not in ("grid", "data", "node"):
+            raise ValueError(
+                f"threshold_mode must be 'grid', 'data' or 'node', got {threshold_mode}."
+            )
+        self.threshold_mode = threshold_mode
+        # Caches keyed by the splits on the path from the root to a node (all
+        # that the samples reaching it, hence its allowed splits, depend on)
+        self._path_samples_cache: Dict[Tuple, npt.NDArray] = {}
+        self._node_candidates_cache: Dict[Tuple, List] = {}
+        self._data_split_cache: Dict[Tuple, Tuple] = {}
+        if threshold_mode != "grid":
+            if not is_mixed:
+                raise ValueError(
+                    f"threshold_mode='{threshold_mode}' requires node_type='mixed'."
+                )
+            if self.X_train is None:
+                raise ValueError(
+                    f"threshold_mode='{threshold_mode}' requires training data "
+                    "(data_path or X_train/y_train)."
+                )
+        self._n_node_thresholds = int(node_kwargs.get("n_thresholds", 9))
+        if threshold_mode == "node":
+            node_kwargs["relative_thresholds"] = True
+        if threshold_mode == "data":
+            node_kwargs["feature_thresholds"] = [
+                (
+                    None
+                    if j in cat_columns
+                    else Tree._data_thresholds(
+                        self.X_train[:, j], node_kwargs.get("n_thresholds", 9)
+                    ).tolist()
+                )
+                for j in range(self.X_train.shape[1])
+            ]
+
+        self.data_aware_features = data_aware_features
+        if self.data_aware_features and (self.X_train is None or self.y_train is None):
+            raise ValueError(
+                "data_aware_features=True requires training data (data_path or "
+                "X_train/y_train)."
+            )
+        # Number of classes for the class-proportion features. Computed here
+        # (before any subclass may change y_train) and only used by the
+        # classification features.
+        self._n_classes_data = None
+        if self.y_train is not None:
+            y_all = self.y_train
+            if self.y_test is not None:
+                y_all = np.concatenate([self.y_train, self.y_test])
+            self._n_classes_data = int(max(np.max(y_all), 0)) + 1
 
         if "features" not in node_kwargs:
             raise ValueError(
@@ -380,7 +465,7 @@ class Tree(CompositeBase):
             if not done:
                 continue
             feature_idx = self.node_env.get_feature(state[k])
-            threshold = self.node_env.get_threshold(state[k])
+            threshold = self.get_split_value(k, state)
             if feature_idx is None or threshold is None:
                 return None
             splits.append(
@@ -418,6 +503,15 @@ class Tree(CompositeBase):
             or "_dones" not in state_y
         ):
             return GFlowNetEnv.isclose(state_x, state_y, rtol, atol, do_equal)
+        # Different structures or features: not close, whatever the thresholds
+        # (which are slower to compute)
+        if state_x["_dones"] != state_y["_dones"]:
+            return False
+        for k, done in enumerate(state_x["_dones"]):
+            if done and self.node_env.get_feature(
+                state_x[k]
+            ) != self.node_env.get_feature(state_y[k]):
+                return False
         splits_x = self._functional_splits(state_x)
         splits_y = self._functional_splits(state_y)
         if splits_x is None or splits_y is None:
@@ -446,7 +540,11 @@ class Tree(CompositeBase):
                 ):  # Check if space available for child and child not exists yet
                     # A categorical node needs a feature with >= 2 categories
                     # left after its ancestors' splits
-                    if (
+                    if self.threshold_mode != "grid":
+                        available, valid = self._get_data_split_options(child, state)
+                        if not self.node_env.can_split_with(available, valid):
+                            continue
+                    elif (
                         self.is_categorical or self.is_mixed
                     ) and not self.node_env.can_split(
                         self._get_available_categories(child, state)
@@ -497,6 +595,29 @@ class Tree(CompositeBase):
             child = parent
         return False
 
+    @staticmethod
+    def _data_thresholds(values: npt.NDArray, max_thresholds: int) -> npt.NDArray:
+        """
+        Candidate thresholds of a numeric feature from its training values: the
+        midpoints between consecutive distinct values, so that each threshold
+        separates the training samples differently. If there are more than
+        ``max_thresholds`` midpoints, keeps the ones closest to the evenly
+        spaced quantiles ``q / (max_thresholds + 1)``, q = 1..max_thresholds,
+        of the training values (duplicates removed, so possibly fewer).
+
+        Example: values {1, 2, 3} -> thresholds [1.5, 2.5].
+        """
+        values = np.asarray(values, dtype=float)
+        unique = np.unique(values)
+        midpoints = (unique[:-1] + unique[1:]) / 2
+        if len(midpoints) <= max_thresholds:
+            return midpoints
+        # Fraction of the training samples below each midpoint
+        cdf = np.searchsorted(np.sort(values), midpoints, side="right") / len(values)
+        targets = np.arange(1, max_thresholds + 1) / (max_thresholds + 1)
+        idx = np.unique([int(np.argmin(np.abs(cdf - q))) for q in targets])
+        return midpoints[idx]
+
     def _get_threshold_bounds(self, k: int, state: Dict) -> Tuple[float, float]:
         """
         Computes the valid threshold range for node ``k`` based on ancestor
@@ -545,7 +666,7 @@ class Tree(CompositeBase):
 
             parent_feature = self.node_env.get_feature(state[parent])
             if parent_feature == feature_idx:
-                parent_threshold = self.node_env.get_threshold(state[parent])
+                parent_threshold = self.get_split_value(parent, state)
                 if parent_threshold is not None:
                     if self._is_in_left_subtree(k, parent):
                         # k is on the <= side: threshold must be <= parent's
@@ -588,6 +709,239 @@ class Tree(CompositeBase):
                     available[f] -= left
             current = parent
         return available
+
+    def _path_to(self, k: int, state: Dict) -> List[Tuple[int, int, bool]]:
+        """
+        Ancestors of node ``k`` from the root: ``(ancestor, feature_idx, k is in
+        its left subtree)``. All ancestors must be done.
+        """
+        path = []
+        current = k
+        while current > 0:
+            parent = self.parent_idx(current)
+            if not self._node_is_done(parent, state):
+                raise RuntimeError(f"Node {k} has an undone parent.")
+            path.append(
+                (
+                    parent,
+                    self.node_env.get_feature(state[parent]),
+                    current == self.left_child_idx(parent),
+                )
+            )
+            current = parent
+        return list(reversed(path))
+
+    def _raw_split(self, k: int, state: Dict, feature_idx: Optional[int] = None):
+        """
+        Split of done node ``k`` as stored in its state: the threshold option
+        (relative thresholds) or value for a numeric feature, the bitmask of
+        the left categories for a categorical one. ``feature_idx`` is the
+        feature of the node, if already known.
+        """
+        if feature_idx is None:
+            feature_idx = self.node_env.get_feature(state[k])
+        if (
+            self.threshold_mode == "node"
+            and feature_idx is not None
+            and not self.is_categorical_feature(feature_idx)
+        ):
+            return self.node_env.get_threshold_option(state[k])
+        return self.node_env.get_threshold(state[k])
+
+    def _path_samples(self, k: int, state: Dict) -> Tuple[Tuple, npt.NDArray]:
+        """
+        Key of the path from the root to node ``k`` (its ancestors' raw splits
+        and sides) and the indices of the training samples that reach ``k``.
+        Node ``k`` itself does not need to exist; its ancestors must be done.
+        Cached by path.
+        """
+        path = [
+            (feature_idx, self._raw_split(ancestor, state, feature_idx), is_left)
+            for ancestor, feature_idx, is_left in self._path_to(k, state)
+        ]
+        key = tuple(path)
+        idx = self._path_samples_cache.get(key)
+        if idx is not None:
+            return key, idx
+        key = ()
+        idx = np.arange(len(self.X_train))
+        for feature_idx, raw, is_left in path:
+            parent_key = key
+            key = key + ((feature_idx, raw, is_left),)
+            cached = self._path_samples_cache.get(key)
+            if cached is not None:
+                idx = cached
+                continue
+            value = self._split_value_at(parent_key, idx, feature_idx, raw)
+            left = np.asarray(
+                self.goes_left(self.X_train[idx, feature_idx - 1], value, feature_idx),
+                dtype=bool,
+            )
+            idx = idx[left] if is_left else idx[~left]
+            if len(self._path_samples_cache) > 200_000:
+                self._path_samples_cache.clear()
+            self._path_samples_cache[key] = idx
+        return key, idx
+
+    def share_caches(self, other: "Tree") -> None:
+        """
+        Uses the caches of ``other``, so that the environments of a batch do not
+        all compute (and store) the same samples and splits.
+
+        The caches are only shared if both Trees use the same
+        ``threshold_mode`` ("data" or "node"), the same number of thresholds,
+        the same categorical features and the same training data. Otherwise,
+        and with ``threshold_mode="grid"`` (no caches), nothing is done.
+
+        Parameters
+        ----------
+        other : Tree
+            Another instance of the Tree environment, whose caches are used.
+        """
+        if self.threshold_mode == "grid" or self.threshold_mode != other.threshold_mode:
+            return
+        if (
+            self._n_node_thresholds != other._n_node_thresholds
+            or self.node_env.categorical_indices != other.node_env.categorical_indices
+            or not np.array_equal(self.X_train, other.X_train)
+        ):
+            return
+        self._path_samples_cache = other._path_samples_cache
+        self._node_candidates_cache = other._node_candidates_cache
+        self._data_split_cache = other._data_split_cache
+
+    def _node_candidates(self, key: Tuple, idx: npt.NDArray) -> List:
+        """
+        Candidate thresholds of each numeric feature (None for categorical
+        features) at the node with path ``key`` and training samples ``idx``,
+        for ``threshold_mode="node"``: ``_data_thresholds`` of the
+        node's samples. Cached by path.
+        """
+        cached = self._node_candidates_cache.get(key)
+        if cached is not None:
+            return cached
+        candidates = [
+            (
+                None
+                if self.is_categorical_feature(j + 1)
+                else self._data_thresholds(
+                    self.X_train[idx, j], self._n_node_thresholds
+                )
+            )
+            for j in range(self.node_env.n_features)
+        ]
+        if len(self._node_candidates_cache) > 200_000:
+            self._node_candidates_cache.clear()
+        self._node_candidates_cache[key] = candidates
+        return candidates
+
+    def _split_value_at(self, key: Tuple, idx: npt.NDArray, feature_idx: int, raw):
+        """Value of a raw split at the node with path ``key`` and samples ``idx``."""
+        if (
+            self.threshold_mode != "node"
+            or raw is None
+            or self.is_categorical_feature(feature_idx)
+        ):
+            return raw
+        return float(self._node_candidates(key, idx)[feature_idx - 1][raw - 1])
+
+    def get_split_value(self, k: int, state: Dict):
+        """
+        Returns the split value of node ``k``.
+
+        Equal to ``node_env.get_threshold(state[k])``, except with
+        ``threshold_mode="node"``, where a threshold depends on the training
+        samples that reach the node. Routing, rewards and evaluation must use
+        this method.
+
+        Parameters
+        ----------
+        k : int
+            Index of the node, in heap order (the children of node ``k`` are
+            ``2k + 1`` and ``2k + 2``).
+        state : dict
+            A state of the Tree.
+
+        Returns
+        -------
+        float, int or None
+            The threshold ``t`` of a numeric split (``x <= t`` goes left), the
+            bitmask of the left categories of a categorical split, or None if
+            the split of the node is not set yet.
+        """
+        feature_idx = self.node_env.get_feature(state[k])
+        raw = self._raw_split(k, state, feature_idx)
+        if (
+            self.threshold_mode != "node"
+            or raw is None
+            or self.is_categorical_feature(feature_idx)
+        ):
+            return raw
+        key, idx = self._path_samples(k, state)
+        return self._split_value_at(key, idx, feature_idx, raw)
+
+    def _get_data_split_options(
+        self, k: int, state: Dict
+    ) -> Tuple[List[set], List[Optional[set]]]:
+        """
+        Splits allowed at node ``k`` with ``threshold_mode`` "data" or "node",
+        from the training samples that reach it (its ancestors must be done):
+
+        - categorical feature ``f``: the available categories (see
+          ``_get_available_categories``) present in these samples.
+          A category absent from the node goes left or right without changing
+          the split, so it is left out.
+        - numeric feature ``f``, "node": all the node's candidates (see
+          ``_node_candidates``), which lie in distinct gaps of its data.
+        - numeric feature ``f``, "data": the threshold options that split the
+          samples into two non-empty parts, one per gap between consecutive
+          distinct values ``v_i < v_{i+1}`` of the samples: among the thresholds
+          ``t`` with ``v_i <= t < v_{i+1}`` (which all give the same split),
+          the one closest to the middle of the gap.
+
+        Node ``k`` itself does not need to exist. Returns
+        ``(available_categories, valid_thresholds)``, with None for the
+        numeric features in the first and the categorical ones in the second.
+        The returned sets are cached and must not be modified.
+        """
+        key, idx = self._path_samples(k, state)
+        cached = self._data_split_cache.get(key)
+        if cached is None:
+            available = self._get_available_categories(k, state)
+            X = self.X_train[idx]
+            candidates = (
+                self._node_candidates(key, idx)
+                if self.threshold_mode == "node"
+                else None
+            )
+            valid: List[Optional[set]] = []
+            for j in range(self.node_env.n_features):
+                if self.is_categorical_feature(j + 1):
+                    available[j] = available[j] & set(np.unique(X[:, j]).astype(int))
+                    valid.append(None)
+                    continue
+                if candidates is not None:
+                    valid.append(set(range(1, len(candidates[j]) + 1)))
+                    continue
+                thresholds = self.node_env.feature_threshold_values(j + 1)
+                values = np.unique(X[:, j])
+                # For each gap (index i of v_i) with at least one threshold, its
+                # best threshold as (distance to the middle, index). Looping over
+                # the thresholds, since there are far fewer than gaps.
+                best = {}
+                gaps = np.searchsorted(values, thresholds, side="right") - 1
+                for i, gap in enumerate(gaps):
+                    if 0 <= gap < len(values) - 1:
+                        mid = (values[gap] + values[gap + 1]) / 2
+                        option = (abs(thresholds[i] - mid), i)
+                        if gap not in best or option < best[gap]:
+                            best[gap] = option
+                valid.append({i + 1 for _, i in best.values()})
+            if len(self._data_split_cache) > 200_000:
+                self._data_split_cache.clear()
+            cached = (available, valid)
+            self._data_split_cache[key] = cached
+        return cached
 
     @property
     def is_categorical(self) -> bool:
@@ -666,6 +1020,18 @@ class Tree(CompositeBase):
     def _check_has_constraints(self) -> bool:
         return True
 
+    def _apply_constraints(
+        self,
+        action: Tuple = None,
+        state: Optional[Dict] = None,
+        is_backward: bool = None,
+    ) -> bool:
+        """
+        Applies the constraints once: the base class would apply both the
+        forward and the backward constraints, which are identical in the Tree.
+        """
+        return self._apply_constraints_forward(action=action, state=state)
+
     def _apply_constraints_forward(
         self,
         action: Tuple = None,
@@ -688,11 +1054,19 @@ class Tree(CompositeBase):
             if self.is_mixed:
                 # The feature (hence the kind of split) may not be chosen yet:
                 # publish both kinds of constraints
-                self.node_env.set_available_categories(
-                    self._get_available_categories(active, state)
-                )
-                lower, upper = self._get_threshold_bounds(active, state)
-                self.node_env.set_threshold_bounds(lower, upper)
+                # (the bounds do not apply to the relative thresholds of the
+                # "node" mode)
+                if self.threshold_mode != "node":
+                    lower, upper = self._get_threshold_bounds(active, state)
+                    self.node_env.set_threshold_bounds(lower, upper)
+                if self.threshold_mode != "grid":
+                    available, valid = self._get_data_split_options(active, state)
+                    self.node_env.set_available_categories(available)
+                    self.node_env.set_valid_thresholds(valid)
+                else:
+                    self.node_env.set_available_categories(
+                        self._get_available_categories(active, state)
+                    )
             elif self.is_categorical:
                 self.node_env.set_available_categories(
                     self._get_available_categories(active, state)
@@ -1419,9 +1793,93 @@ class Tree(CompositeBase):
         )
         return [self._pad_action(a, 0) for a in valid_subenv]
 
-    # =========================================================================
     # State representation
-    # =========================================================================
+
+    # Data-aware features of a node position (classification): the fraction of
+    # training samples reaching it, then the class proportions of these samples.
+    # Example with two classes: [0.4, 0.75, 0.25] means that 40% of the training
+    # samples reach the node, 75% of them in class 0 and 25% in class 1.
+    @property
+    def data_feature_dim(self) -> int:
+        """
+        Number of data-aware features per node position: 0 if disabled,
+        otherwise 1 (sample fraction) + number of classes.
+        """
+        if not self.data_aware_features:
+            return 0
+        return 1 + self._n_classes_data
+
+    @property
+    def per_node_policy_dim(self) -> int:
+        """
+        Size of the policy block of one node position:
+        ``[exists, done, active, node_env_policy, data_features]``.
+        """
+        return 3 + self.node_env.policy_input_dim + self.data_feature_dim
+
+    def _node_sample_indices(self, state: Dict) -> Dict[int, npt.NDArray]:
+        """
+        Returns, for every node position reachable in ``state``, the indices of
+        the training samples that reach it.
+
+        A position is reachable if it is the root or its parent is done. This
+        covers existing nodes (done or active) and expandable leaves. The
+        samples reaching a position only depend on its (done) ancestors, so
+        they are well defined even before the node itself exists. Positions
+        that are not reachable are absent from the result.
+        """
+        X = self.X_train
+        indices = {0: np.arange(len(X))}
+        # Heap order guarantees that a parent is processed before its children
+        for k in range(self.max_nodes):
+            if k not in indices or not self._node_is_done(k, state):
+                continue
+            feature_idx = self.node_env.get_feature(state[k])
+            split_value = self.get_split_value(k, state)
+            if feature_idx is None or split_value is None:
+                continue
+            idx = indices[k]
+            # feature_idx is 1-based (0 is reserved by the Choice env)
+            left = np.asarray(
+                self.goes_left(X[idx, feature_idx - 1], split_value, feature_idx),
+                dtype=bool,
+            )
+            for child, child_idx in (
+                (self.left_child_idx(k), idx[left]),
+                (self.right_child_idx(k), idx[~left]),
+            ):
+                if child < self.max_nodes:
+                    indices[child] = child_idx
+        return indices
+
+    def _target_statistics(self, idx: npt.NDArray) -> npt.NDArray:
+        """
+        Statistics of the targets of the samples ``idx`` (non-empty) appended
+        to the sample fraction: the class proportions for classification.
+        Overridden by :class:`RegressionTree`.
+        """
+        counts = np.bincount(self.y_train[idx], minlength=self._n_classes_data)
+        return counts / len(idx)
+
+    def _node_data_features(self, state: Dict) -> npt.NDArray:
+        """
+        Data-aware features of every node position of ``state``, as an array of
+        shape ``(max_nodes, data_feature_dim)``.
+
+        For a reachable position ``v`` (see ``_node_sample_indices``)
+        with ``n_v`` of the ``N`` training samples:
+        ``[n_v / N, target statistics]``, where the target statistics are the
+        class proportions ``n_{v,c} / n_v`` for classification. Unreachable
+        positions and positions reached by no sample are all zeros.
+        """
+        features = np.zeros((self.max_nodes, self.data_feature_dim))
+        n_total = len(self.X_train)
+        for k, idx in self._node_sample_indices(state).items():
+            if len(idx) == 0:
+                continue
+            features[k, 0] = len(idx) / n_total
+            features[k, 1:] = self._target_statistics(idx)
+        return features
 
     def states2policy(
         self, states: List[Dict]
@@ -1431,8 +1889,9 @@ class Tree(CompositeBase):
 
         Shape is [ idle_flag | node_0_block | node_1_block | ... | node_{max_nodes-1}_block ]
 
-        For each node position: [exists, done, active, node_env_policy].
-        Plus a global idle flag.
+        For each node position: [exists, done, active, node_env_policy], followed
+        by the data-aware features if ``data_aware_features`` is True (see
+        ``_node_data_features``). Plus a global idle flag.
 
         The conversion is vectorized: the substates of all existing nodes
         across the batch are converted with a single call to
@@ -1442,8 +1901,10 @@ class Tree(CompositeBase):
         """
         batch_size = len(states)
         node_pdim = self.node_env.policy_input_dim
-        # idle_flag + per_node * (exists + done + active + node_policy)
-        per_node_dim = 3 + node_pdim
+        # idle_flag + per_node * (exists + done + active + node_policy
+        # + data_features)
+        per_node_dim = self.per_node_policy_dim
+        node_end = 3 + node_pdim
 
         if self._source_node_policy is None:
             self._source_node_policy = self.node_env.state2policy(self.node_env.source)
@@ -1457,7 +1918,13 @@ class Tree(CompositeBase):
             dtype=self.float,
             device=self.device,
         )
-        blocks[:, :, 3:] = self._source_node_policy
+        blocks[:, :, 3:node_end] = self._source_node_policy
+
+        if self.data_aware_features:
+            data_features = np.stack([self._node_data_features(s) for s in states])
+            blocks[:, :, node_end:] = torch.as_tensor(
+                data_features, dtype=self.float, device=self.device
+            )
 
         # Collect the substates of all existing nodes across the batch. The
         # integer keys of a state are the node indices; string keys
@@ -1488,7 +1955,7 @@ class Tree(CompositeBase):
             blocks[rows_t, cols_t, 2] = torch.tensor(
                 actives, dtype=self.float, device=self.device
             )
-            blocks[rows_t, cols_t, 3:] = self.node_env.states2policy(substates)
+            blocks[rows_t, cols_t, 3:node_end] = self.node_env.states2policy(substates)
 
         idle_col = torch.tensor(idle, dtype=self.float, device=self.device).unsqueeze(1)
         return torch.cat(
@@ -1568,7 +2035,7 @@ class Tree(CompositeBase):
             G.add_node(k)
             bfs_index_of[k] = k
             feature_idx = self.node_env.get_feature(state[k])
-            threshold = self.node_env.get_threshold(state[k])
+            threshold = self.get_split_value(k, state)
             if feature_idx is not None:
                 fname = str(self.node_env.features[feature_idx - 1])
             else:
@@ -1585,7 +2052,7 @@ class Tree(CompositeBase):
             G.add_node(active)
             bfs_index_of[active] = active
             feature_idx = self.node_env.get_feature(state[active])
-            threshold = self.node_env.get_threshold(state[active])
+            threshold = self.get_split_value(active, state)
             fname = "?"
             if feature_idx is not None:
                 fname = str(self.node_env.features[feature_idx - 1])
@@ -1717,7 +2184,7 @@ class Tree(CompositeBase):
             k = 0
             while self._node_is_done(k, state):
                 feature_idx = self.node_env.get_feature(state[k])
-                threshold = self.node_env.get_threshold(state[k])
+                threshold = self.get_split_value(k, state)
                 if feature_idx is None or threshold is None:
                     break
                 # feature_idx is 1-based (0 is reserved by the Choice env)
@@ -1815,6 +2282,7 @@ class Tree(CompositeBase):
         top_k_trees: int = 0,
         plot_top_k: bool = True,
         seed: Optional[int] = None,
+        log_posteriors: Optional[npt.NDArray] = None,
     ) -> Dict[str, object]:
         """
         Evaluates a batch of sampled terminating trees.
@@ -1832,9 +2300,11 @@ class Tree(CompositeBase):
            - ``forest_acc`` / ``forest_bac``: accuracy of the ensembled
              (probability-averaged) forest prediction.
 
-        4. If ``top_k_trees > 0``, rank the trees by train accuracy, and
-           additionally report metrics on the top-k subset and on the top-1
-           tree. Optionally plot these top trees with ``self.display``.
+        4. If ``top_k_trees > 0``, rank the trees by log-posterior (if
+           ``log_posteriors`` is given, as in the DT-GFN paper) or else by
+           train accuracy, and additionally report metrics on the top-k subset
+           and on the top-1 tree. Optionally plot these top trees with
+           ``self.display``.
 
         Parameters
         ----------
@@ -1852,6 +2322,12 @@ class Tree(CompositeBase):
             trees in the returned ``figs`` dict (uses ``self.display``).
         seed : int, optional
             RNG seed for the Dirichlet draws (reproducibility).
+        log_posteriors : np.ndarray, optional
+            Log-posterior of each tree in ``samples`` (e.g. the value of the
+            tree proxy). If given, the top-k and top-1 trees are those with the
+            highest log-posterior, and ``mean_log_posterior`` and
+            ``top_1_log_posterior`` are reported. If None, the trees are ranked
+            by train accuracy.
 
         Returns
         -------
@@ -1899,10 +2375,16 @@ class Tree(CompositeBase):
         }
         for key, val in train_scores.items():
             result_metrics[f"train_{key}"] = val
+        if log_posteriors is not None:
+            log_posteriors = np.asarray(log_posteriors, dtype=float).reshape(-1)
+            if len(log_posteriors) != n_states:
+                raise ValueError(
+                    f"log_posteriors has {len(log_posteriors)} values for "
+                    f"{n_states} trees."
+                )
+            result_metrics["mean_log_posterior"] = float(np.mean(log_posteriors))
 
-        # --- Top-k ranking by per-tree train accuracy ---
-        # TODO: In the paper we rank the trees per log-posterior
-        # Adapt here to also rank by log-posterior or write a warning in wand
+        # --- Top-k ranking by log-posterior (paper protocol) or train accuracy ---
         top_k_indices = None
         figs: Dict[str, object] = {}
         if top_k_trees > 0 and n_states > 0:
@@ -1914,7 +2396,10 @@ class Tree(CompositeBase):
                     for i in range(n_states)
                 ]
             )
-            order = np.argsort(per_tree_acc)[::-1]
+            if log_posteriors is not None:
+                order = np.argsort(-log_posteriors, kind="stable")
+            else:
+                order = np.argsort(-per_tree_acc, kind="stable")
             top_k_indices = order[:top_k_trees_eff]
 
             top_k_scores = Tree._compute_tree_scores(
@@ -1928,6 +2413,8 @@ class Tree(CompositeBase):
             result_metrics["train_top_1_bac"] = float(
                 balanced_accuracy_score(self.y_train, per_tree_train[top_1_idx])
             )
+            if log_posteriors is not None:
+                result_metrics["top_1_log_posterior"] = float(log_posteriors[top_1_idx])
 
             # Plot top-k trees. display() works unchanged: it reads _dones and
             # per-node substates that are unmodified by the Dirichlet draw.
@@ -1938,9 +2425,10 @@ class Tree(CompositeBase):
                     except Exception:
                         fig = None
                     if fig is not None:
-                        figs[
-                            f"top_{rank + 1}_tree_acc_{per_tree_acc[int(idx)]:.4f}"
-                        ] = fig
+                        name = f"top_{rank + 1}_tree_acc_{per_tree_acc[int(idx)]:.4f}"
+                        if log_posteriors is not None:
+                            name += f"_logpost_{log_posteriors[int(idx)]:.1f}"
+                        figs[name] = fig
 
         # --- Test split, if available ---
         if self.X_test is not None and self.y_test is not None:
