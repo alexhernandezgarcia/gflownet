@@ -72,6 +72,14 @@ class BaseEvaluator(AbstractEvaluator):
                 "display_name": "Jensen Shannon Div.",
                 "requirements": ["density"],
             },
+            "n_modes": {
+                "display_name": "Modes discovered",
+                "requirements": ["modes"],
+            },
+            "mode_coverage": {
+                "display_name": "Fraction of modes discovered",
+                "requirements": ["modes"],
+            },
             "corr_probs_rewards": {
                 "display_name": "Corr. (test probs., rewards)",
                 "requirements": ["log_probs", "reward_batch"],
@@ -328,7 +336,12 @@ class BaseEvaluator(AbstractEvaluator):
             "data": lp_data,
         }
 
-    def compute_density_metrics(self, x_tt, dict_tt, metrics=None):
+    def _sample_batch(self):
+        batch, _ = self.gfn.sample_batch(n_forward=self.config.n, train=False)
+        assert batch.is_valid()
+        return batch
+
+    def compute_density_metrics(self, x_tt, dict_tt, metrics=None, batch=None):
         """
         Compute density metrics for the given test data.
 
@@ -354,6 +367,8 @@ class BaseEvaluator(AbstractEvaluator):
         metrics : List[str], optional
             List of metrics to compute, by default ``None`` i.e. the evaluator's
             ``self.metrics``
+        batch : Batch, optional
+            Reuse samples drawn for other evaluation metrics.
 
         Returns
         -------
@@ -369,8 +384,8 @@ class BaseEvaluator(AbstractEvaluator):
         x_sampled = density_true = density_pred = None
 
         if self.gfn.buffers.test.test_config.type == "all":
-            batch, _ = self.gfn.sample_batch(n_forward=self.config.n, train=False)
-            assert batch.is_valid()
+            if batch is None:
+                batch = self._sample_batch()
             x_sampled = batch.get_terminating_states()
 
             if "density_true" in dict_tt:
@@ -393,8 +408,8 @@ class BaseEvaluator(AbstractEvaluator):
             log_density_pred = np.log(density_pred + 1e-8)
 
         elif self.gfn.continuous and hasattr(self.gfn.env, "fit_kde"):
-            batch, _ = self.gfn.sample_batch(n_forward=self.config.n, train=False)
-            assert batch.is_valid()
+            if batch is None:
+                batch = self._sample_batch()
             x_sampled = self.gfn.env.states2kde(batch.get_terminating_states())
             # TODO make it work with conditional env
             x_tt = self.gfn.env.states2kde(x_tt)
@@ -478,6 +493,11 @@ class BaseEvaluator(AbstractEvaluator):
         If `metrics` is not provided, the evaluator's `self.metrics` attribute is used
         (default).
 
+        For proxies that implement ``count_modes``, ``n_modes`` and ``mode_coverage``
+        measure the number and fraction of distinct modes visited in this batch.
+        Request these by name, e.g. ``metrics="l1,n_modes,mode_coverage"``.
+        The default ``"all"`` skips them to avoid sampling extra trajectories.
+
         Extand in subclasses to add more metrics and plots:
 
         .. code-block:: python
@@ -502,23 +522,23 @@ class BaseEvaluator(AbstractEvaluator):
             Computed dict of metrics and figures as
             `{"metrics": {str: float}, "figs": {str: plt.Figure}}`.
         """
+        selection = self.config.metrics if metrics is None else metrics
         metrics = self.make_metrics(metrics)
         reqs = self.make_requirements(metrics=metrics)
+        if selection == "all":
+            reqs.discard("modes")
 
-        if "test" not in self.gfn.buffers or self.gfn.buffers.test.test is None:
-            return {
-                "metrics": {
-                    k: getattr(self.gfn, k) if hasattr(self.gfn, k) else None
-                    for k in metrics
-                },
-                "data": {},
-            }
-
-        with open(self.gfn.buffers.test.test_config.pkl, "rb") as f:
-            dict_tt = pickle.load(f)
-        x_tt = self.gfn.buffers.test.test.samples.values.tolist()
         all_data = {}
         all_metrics = {}
+
+        if not self.gfn.has_test:
+            for name, metric in metrics.items():
+                if "modes" not in metric["requirements"]:
+                    all_metrics[name] = getattr(self.gfn, name, None)
+            reqs = reqs.intersection({"modes"})
+
+        if "log_probs" in reqs or "density" in reqs:
+            x_tt = self.gfn.buffers.test.test.samples.values.tolist()
 
         # Compute correlation between the rewards of the test data and the log
         # likelihood of the data according the the GFlowNet policy; and NLL.
@@ -528,9 +548,22 @@ class BaseEvaluator(AbstractEvaluator):
             all_metrics.update(lp_results.get("metrics", {}))
             all_data.update(lp_results.get("data", {}))
 
+        batch = None
+        if "modes" in reqs and hasattr(self.gfn.proxy, "count_modes"):
+            batch = self._sample_batch()
+            found, total = self.gfn.proxy.count_modes(
+                batch.get_terminating_states(proxy=True)
+            )
+            if "n_modes" in metrics:
+                all_metrics["n_modes"] = float(found)
+            if "mode_coverage" in metrics:
+                all_metrics["mode_coverage"] = found / total
+
         if "density" in reqs:
+            with open(self.gfn.buffers.test.test_config.pkl, "rb") as f:
+                dict_tt = pickle.load(f)
             density_results = self.compute_density_metrics(
-                x_tt, dict_tt, metrics=metrics
+                x_tt, dict_tt, metrics=metrics, batch=batch
             )
             all_metrics.update(density_results.get("metrics", {}))
             all_data.update(density_results.get("data", {}))
