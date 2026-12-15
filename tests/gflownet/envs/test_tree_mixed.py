@@ -429,6 +429,16 @@ def test__data_thresholds__capped_at_quantiles():
     assert np.allclose(thresholds, [19.5, 39.5, 59.5, 79.5], atol=1.0)
 
 
+def test__data_thresholds__repeated_values_still_get_n_thresholds():
+    # 90 zeros, then 1..10: every quantile up to 0.9 is closest to the first
+    # midpoint (0.5), but each takes a different free midpoint
+    values = np.concatenate([np.zeros(90), np.arange(1, 11)]).astype(float)
+    thresholds = Tree._data_thresholds(values, 4)
+    assert len(thresholds) == 4
+    assert len(np.unique(thresholds)) == 4
+    assert np.allclose(thresholds, [0.5, 1.5, 2.5, 3.5])
+
+
 def test__data_thresholds__per_feature_values(discrete_csv):
     env = _make_data_threshold_tree(discrete_csv, 1)
     node = env.node_env

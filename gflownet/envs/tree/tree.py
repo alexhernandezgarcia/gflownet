@@ -166,8 +166,9 @@ class Tree(CompositeBase):
               values in [0, 1] for every feature and every node, restricted by
               the ancestors' thresholds on the same feature.
             - ``"data"``: per feature, thresholds from the (scaled) training
-              data: the midpoints between consecutive distinct values, at most
-              ``n_thresholds`` of them, picked at evenly spaced quantiles (see
+              data: the midpoints between consecutive distinct values,
+              ``min(n_thresholds, number of midpoints)`` of them, picked at
+              evenly spaced quantiles (see
               ``_data_thresholds``). The same at every node.
             - ``"node"``: per node and feature, the same construction applied to
               the training samples that reach the node: option ``i`` of the
@@ -601,9 +602,15 @@ class Tree(CompositeBase):
         Candidate thresholds of a numeric feature from its training values: the
         midpoints between consecutive distinct values, so that each threshold
         separates the training samples differently. If there are more than
-        ``max_thresholds`` midpoints, keeps the ones closest to the evenly
-        spaced quantiles ``q / (max_thresholds + 1)``, q = 1..max_thresholds,
-        of the training values (duplicates removed, so possibly fewer).
+        ``max_thresholds`` midpoints, keeps exactly ``max_thresholds`` of them:
+        each of the evenly spaced quantiles ``q / (max_thresholds + 1)``,
+        q = 1..max_thresholds, in increasing order, takes the closest midpoint
+        not taken yet (closest in fraction of training values below it).
+
+        Taking a free midpoint matters for features with repeated values: on
+        a feature with 90% zeros, all the quantiles up to 0.9 are closest to
+        the same midpoint, so without it the feature would get only one or two
+        thresholds, however many gaps it has.
 
         Example: values {1, 2, 3} -> thresholds [1.5, 2.5].
         """
@@ -615,8 +622,11 @@ class Tree(CompositeBase):
         # Fraction of the training samples below each midpoint
         cdf = np.searchsorted(np.sort(values), midpoints, side="right") / len(values)
         targets = np.arange(1, max_thresholds + 1) / (max_thresholds + 1)
-        idx = np.unique([int(np.argmin(np.abs(cdf - q))) for q in targets])
-        return midpoints[idx]
+        free = np.ones(len(midpoints), dtype=bool)
+        for q in targets:
+            dist = np.where(free, np.abs(cdf - q), np.inf)
+            free[int(np.argmin(dist))] = False
+        return midpoints[~free]
 
     def _get_threshold_bounds(self, k: int, state: Dict) -> Tuple[float, float]:
         """
