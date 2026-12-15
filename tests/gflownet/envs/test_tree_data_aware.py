@@ -120,9 +120,7 @@ def _brute_force_reached(env, state):
     return reached
 
 
-# ---------------------------------------------------------------------------
 # Dimensions
-# ---------------------------------------------------------------------------
 
 
 def test__disabled__policy_input_dim_is_unchanged():
@@ -154,9 +152,7 @@ def test__raises_without_training_data():
         )
 
 
-# ---------------------------------------------------------------------------
 # Values
-# ---------------------------------------------------------------------------
 
 
 def test__source__only_root_has_all_samples():
@@ -231,9 +227,7 @@ def test__regression__values_are_mean_and_std():
             assert np.allclose(features[k], [len(idx) / 100, y.mean(), y.std()])
 
 
-# ---------------------------------------------------------------------------
 # states2policy and the Transformer policy
-# ---------------------------------------------------------------------------
 
 
 def test__states2policy__appends_features_after_node_encoding():
@@ -274,9 +268,7 @@ def test__tree_transformer__runs_with_data_aware_features(make_env):
     assert torch.isfinite(out).all()
 
 
-# ---------------------------------------------------------------------------
 # Common environment tests on a data-aware Tree
-# ---------------------------------------------------------------------------
 
 
 @pytest.fixture

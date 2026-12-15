@@ -39,3 +39,20 @@ tests/data/tree/jannis4/jannis_41168.pq
 # deterministically from the fixed seeds
 tests/data/tree/jannis2/jannis2_*.csv
 tests/data/tree/jannis4/jannis4_*.csv
+
+# Generated splits and category lists for the mixed, synthetic and group
+# datasets: they regenerate deterministically with their prepare_*.py scripts
+tests/data/tree/adult*/*.csv
+tests/data/tree/adult*/categories.json
+tests/data/tree/albert*/*.csv
+tests/data/tree/albert/categories.json
+tests/data/tree/bank*/*.csv
+tests/data/tree/bank/categories.json
+tests/data/tree/covertype*/*.csv
+tests/data/tree/covertype/categories.json
+tests/data/tree/groups_g*/*.csv
+tests/data/tree/groups_g*/groups.json
+tests/data/tree/synthetic_cat/*.csv
+tests/data/tree/synthetic_mixed/*.csv
+tests/data/tree/synthetic_mixed_deep/*.csv
+tests/data/tree/credit_2k/
