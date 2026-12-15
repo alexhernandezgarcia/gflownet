@@ -17,10 +17,10 @@ these options:
 
 from typing import Iterable
 
-import numpy as np
 import torch
 from torchtyping import TensorType
 
+from gflownet.envs.grid import Grid
 from gflownet.proxy.base import Proxy
 from gflownet.utils.common import tfloat
 
@@ -54,8 +54,7 @@ class Corners(Proxy):
             regions of high scores closer to the edges (in the corners) and a value
             closer to 0.0 places the regions of high scores closer to the center.
         sigma : float
-            Standard deviation of the Gaussian distributions that make the objective
-            function.
+            Variance along each axis of the Gaussian distributions.
         do_gaussians : bool
             If True, the score landscape is modelled by a mixture of Gaussians.
             Otherwise, the scores are assigned via an indicator function, as in the
@@ -86,6 +85,17 @@ class Corners(Proxy):
     def setup(self, env=None):
         if env:
             self.n_dim = env.n_dim
+
+        # A coarse grid may have no cell at the peak of the continuous proxy.
+        self._peak_distance_sq = 0.0
+        self._has_high_cells = True
+        if isinstance(env, Grid):
+            cells = tfloat(env.cells, float_type=self.float, device=self.device).abs()
+            if self.do_gaussians:
+                self._peak_distance_sq = self.n_dim * (cells - self.mu).square().min()
+            else:
+                self._has_high_cells = self._high_cells(cells).any().item()
+
         if self.sigma and self.mu and self.n_dim:
             self.mu_vec = self.mu * torch.ones(
                 self.n_dim, device=self.device, dtype=self.float
@@ -108,6 +118,32 @@ class Corners(Proxy):
             else:
                 self._optimum = sum(self.scores)
         return self._optimum
+
+    @staticmethod
+    def _high_cells(states_abs):
+        return (states_abs >= 0.6) & (states_abs < 0.8)
+
+    def count_modes(self, states: torch.Tensor) -> tuple[int, int]:
+        """
+        Count distinct corners visited by a batch of states in proxy coordinates.
+        Return the count and the total number of corners.
+
+        A Gaussian visit requires at least exp(-1/2) of the best attainable score
+        before thresholding. On the cube this is one standard deviation from a peak.
+        For the indicator function, use the highest scoring region present on the grid.
+        The coordinate signs identify the corner. Ties on the axes are excluded.
+        """
+        states_abs = states.abs()
+        if self.do_gaussians:
+            distance_sq = (states_abs - self.mu).square().sum(dim=1)
+            in_mode = distance_sq <= self._peak_distance_sq + self.sigma
+            in_mode &= (states_abs > 0).all(dim=1)
+        elif self._has_high_cells:
+            in_mode = self._high_cells(states_abs).all(dim=1)
+        else:
+            in_mode = (states_abs >= 0.5).all(dim=1)
+        visits = states[in_mode]
+        return len(torch.unique(visits.sign(), dim=0)), 2 ** states.shape[1]
 
     def __call__(self, states: TensorType["batch", "state_dim"]) -> TensorType["batch"]:
         if self.do_gaussians:
@@ -134,7 +170,7 @@ class Corners(Proxy):
                 states_abs >= 0.5, float_type=self.float, device=self.device
             ).prod(dim=1)
             high_scores = self.scores[0] * tfloat(
-                (states_abs >= 0.6) & (states_abs < 0.8),
+                self._high_cells(states_abs),
                 float_type=self.float,
                 device=self.device,
             ).prod(dim=1)

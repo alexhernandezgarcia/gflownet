@@ -1,4 +1,5 @@
 from pathlib import Path
+from unittest.mock import patch
 
 import matplotlib.pyplot as plt
 import pytest
@@ -233,6 +234,8 @@ def test__eval(gflownet_for_tests, parameterization):
     results = gflownet_for_tests.evaluator.eval()
     figs = gflownet_for_tests.evaluator.plot(**results["data"])
 
+    assert "n_modes" not in results["metrics"]
+    assert "mode_coverage" not in results["metrics"]
     for k, v in results["metrics"].items():
         assert isinstance(k, str)
         assert isinstance(v, float)
@@ -251,3 +254,46 @@ def test__eval(gflownet_for_tests, parameterization):
             assert fig is None or isinstance(fig, plt.Figure)
     else:
         raise ValueError(f"Unknown parameterization: {parameterization}")
+
+
+@pytest.mark.parametrize(
+    "config_for_tests",
+    [["env=grid", "proxy=box/corners", "buffer.test.type=null", "evaluator.n=1"]],
+    indirect=True,
+)
+def test__eval__mode_discovery_is_opt_in(gflownet_for_tests):
+    gfn = gflownet_for_tests
+    with patch.object(gfn, "sample_batch", wraps=gfn.sample_batch) as sample_batch:
+        for selection in (None, "all", "l1"):
+            metrics = gfn.evaluator.eval(selection)["metrics"]
+            assert "n_modes" not in metrics
+            assert "mode_coverage" not in metrics
+        sample_batch.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "config_for_tests",
+    [
+        [
+            "env=grid",
+            "env.length=2",
+            "env.cell_min=-0.75",
+            "env.cell_max=0.75",
+            "proxy=box/corners",
+            "evaluator.n=1",
+            f"buffer.test.type={test_type}",
+        ]
+        for test_type in ["all", "null"]
+    ],
+    indirect=True,
+)
+def test__eval__mode_discovery(gflownet_for_tests):
+    # Every cell is a peak, so one sample always discovers one of the four modes.
+    gfn = gflownet_for_tests
+    with patch.object(gfn, "sample_batch", wraps=gfn.sample_batch) as sample_batch:
+        metrics = gfn.evaluator.eval("l1,n_modes,mode_coverage")["metrics"]
+        sample_batch.assert_called_once_with(n_forward=1, train=False)
+
+    assert metrics["n_modes"] == 1.0
+    assert metrics["mode_coverage"] == 0.25
+    assert gfn.evaluator.eval("n_modes")["metrics"] == {"n_modes": 1.0}
