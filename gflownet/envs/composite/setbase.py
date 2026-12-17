@@ -2088,7 +2088,7 @@ class BaseSet(CompositeBase):
         cache_fw = {}
         cache_bw = {}
         for idx in range(self.n_unique_envs):
-            subenv = self._get_env_unique(idx_unique)
+            subenv = self._get_env_unique(idx)
             if subenv.use_mask_cache:
                 cache_fw[idx], cache_bw[idx] = subenv.get_caches()
         return cache_fw, cache_bw
@@ -2111,6 +2111,6 @@ class BaseSet(CompositeBase):
         """
         if self.use_mask_cache:
             for idx in range(self.n_unique_envs):
-                subenv = self._get_env_unique(idx_unique)
+                subenv = self._get_env_unique(idx)
                 if idx in cache_fw and idx in cache_bw:
                     subenv.load_mask_caches(cache_fw[idx], cache_bw[idx])
