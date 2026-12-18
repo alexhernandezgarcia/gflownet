@@ -234,3 +234,16 @@ def test__logprobs_validity(
         if act == gfn.env.eos:
             assert lp == 0.0
             assert val
+
+
+@pytest.mark.parametrize(
+    "gfn",
+    [
+        "gfn_grid",
+        "gfn_ccube",
+    ],
+)
+def test__parameters__are_not_duplicated(gfn, request):
+    gfn = request.getfixturevalue(gfn)
+    parameters = gfn.parameters()
+    assert len(parameters) == len(set(parameters))
