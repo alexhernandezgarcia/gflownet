@@ -342,8 +342,9 @@ class GFlowNetAgent:
                     f"loss {self.loss.name}."
                 )
             parameters += list(self.state_flow.model.parameters())
-        # remove trunk duplicates when forward and backward policies share the same
-        # trunk weights so it is not stepped twice.
+
+        # Deduplicate parameters to avoid artificially changing the effective learning
+        # learning rate. All parameters are updated once even if shared.
         parameters = list(
             {id(parameter): parameter for parameter in parameters}.values()
         )
