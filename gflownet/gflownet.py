@@ -342,6 +342,12 @@ class GFlowNetAgent:
                     f"loss {self.loss.name}."
                 )
             parameters += list(self.state_flow.model.parameters())
+
+        # Deduplicate parameters to avoid artificially changing the effective learning
+        # learning rate. All parameters are updated once even if shared.
+        parameters = list(
+            {id(parameter): parameter for parameter in parameters}.values()
+        )
         return parameters
 
     def sample_actions(
