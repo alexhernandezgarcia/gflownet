@@ -32,6 +32,8 @@ optimizer:
   clip_grad_norm: 0.0
 # State flow modelling
 state_flow: null
+# Local search of the sampled terminating states
+local_search: null
 # Force zero probability of sampling invalid actions
 mask_invalid_actions: True
 # Temperature for the logits /= temperature_logits
