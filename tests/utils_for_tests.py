@@ -6,10 +6,15 @@ from pathlib import Path
 from hydra import compose, initialize
 
 
-def find_root():
+def find_root(start=None):
     """
     Find the root of the repository by looking for the .git folder and the gflownet
     folder in the parent directories.
+
+    Parameters
+    ----------
+    start : str or Path, optional
+        Directory where the search starts. Defaults to the location of this file.
 
     Returns
     -------
@@ -21,16 +26,15 @@ def find_root():
     RuntimeError
         If the root of the repository could not be found.
     """
-    path = Path(__file__).resolve()
+    path = Path(start if start is not None else __file__).resolve()
     while not (
         (path / ".git").exists()
         and (path / "gflownet").exists()
         and (path / "config").exists()
-        and path != path.parent
     ):
+        if path == path.parent:
+            raise RuntimeError("Could not find root of the repository")
         path = path.parent
-    if path == path.parent:
-        raise RuntimeError("Could not find root of the repository")
     return path
 
 
