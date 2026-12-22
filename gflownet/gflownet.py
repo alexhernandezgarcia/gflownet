@@ -1227,6 +1227,7 @@ class GFlowNetAgent:
             rewards,
             self.it,
             buffer="replay",
+            logrewards=logrewards,
         )
         t1_buffer = time.time()
         times.update({"buffer": t1_buffer - t0_buffer})
