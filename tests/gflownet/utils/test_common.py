@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 import torch
 
-from gflownet.utils.common import select_indices
+from gflownet.utils.common import extend, select_indices
 
 
 @pytest.mark.parametrize(
@@ -62,3 +62,21 @@ def test__select_indices(iterable, index, expected):
     assert np.all(output == expected_np)
     output = select_indices(iterable_np, index_np)
     assert np.all(output == expected_np)
+
+
+def test__extend__lists():
+    orig = [1, 2]
+    assert extend(orig, [3]) == [1, 2, 3]
+
+
+def test__extend__tensors():
+    orig = torch.zeros(2, 3)
+    new = torch.ones(4, 3)
+    out = extend(orig, new)
+    assert out.shape == (6, 3)
+    assert torch.equal(out[:2], orig) and torch.equal(out[2:], new)
+
+
+def test__extend__unsupported_type():
+    with pytest.raises(NotImplementedError):
+        extend((1,), (2,))
