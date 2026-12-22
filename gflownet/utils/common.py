@@ -709,7 +709,7 @@ def extend(
     assert isinstance(orig, type(new))
     if isinstance(orig, list):
         orig.extend(new)
-    elif torch.tensor(orig):
+    elif torch.is_tensor(orig):
         orig = torch.cat([orig, new])
     else:
         raise NotImplementedError(
