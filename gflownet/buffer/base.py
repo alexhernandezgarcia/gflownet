@@ -452,7 +452,7 @@ class BaseBuffer:
                     self.diversity_check_reward_similarity * logrewards_range
                 )
                 for rsample in self.replay.loc[
-                    np.abs(self.replay["logrewards"] - logreward) < max_logreward_diff
+                    np.abs(self.replay["logrewards"] - logreward) <= max_logreward_diff
                 ]["samples"]:
                     if self.env.isclose(sample, rsample):
                         return
