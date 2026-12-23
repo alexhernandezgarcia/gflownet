@@ -217,6 +217,7 @@ class BaseBuffer:
                     "samples",
                     "trajectories",
                     "rewards",
+                    "logrewards",
                     "iter",
                     "samples_readable",
                     "trajectories_readable",
@@ -236,7 +237,11 @@ class BaseBuffer:
 
     @property
     def replay_rewards(self):
-        return self.replay.reward.values
+        return self.replay.rewards.values
+
+    @property
+    def replay_logrewards(self):
+        return self.replay.logrewards.values
 
     def save_replay(self):
         self.replay.to_csv(self.replay_csv)
@@ -267,6 +272,10 @@ class BaseBuffer:
             index_col=0,
             converters={"samples": samples_converter, "trajectories": converter},
         )
+
+        if "logrewards" not in replay.columns and "rewards" in replay.columns:
+            replay["logrewards"] = np.log(replay["rewards"])
+
         replay.replace(float("nan"), None, inplace=True)
         return replay
 
@@ -276,6 +285,7 @@ class BaseBuffer:
         trajectories,
         rewards: Union[List, TensorType],
         it,
+        logrewards: Union[List, TensorType] = None,
         buffer="main",
         criterion="greater",
     ):
@@ -292,6 +302,8 @@ class BaseBuffer:
             The reward of each terminating state.
         it : int
             Iteration number.
+        logrewards : list or tensor
+            The log reward of each terminating state.
         buffer : str
             Identifier of the buffer: main or replay
         criterion : str
@@ -299,6 +311,9 @@ class BaseBuffer:
         """
         if torch.is_tensor(rewards):
             rewards = rewards.tolist()
+
+        if torch.is_tensor(logrewards):
+            logrewards = logrewards.tolist()
 
         if buffer == "main":
             self.main = pd.concat(
@@ -322,7 +337,9 @@ class BaseBuffer:
             if self.replay_capacity > 0:
                 self.replay_updated = False
                 if criterion == "greater":
-                    self.replay = self._add_greater(samples, trajectories, rewards, it)
+                    self.replay = self._add_greater(
+                        samples, trajectories, rewards, logrewards, it
+                    )
                 else:
                     raise ValueError(
                         f"Unknown criterion identifier. Received {buffer}, "
@@ -341,6 +358,7 @@ class BaseBuffer:
         samples: List,
         trajectories: List,
         rewards: List,
+        logrewards: List,
         it: int,
     ):
         """
@@ -356,6 +374,8 @@ class BaseBuffer:
             The list of trajectory actions of each terminating state.
         rewards : list
             The reward of each terminating state.
+        logrewards : list
+            The log reward of each terminating state.
         it : int
             Iteration number.
 
@@ -363,14 +383,16 @@ class BaseBuffer:
         -------
         self.replay : The updated replay buffer
         """
-        for sample, traj, reward in zip(samples, trajectories, rewards):
-            self._add_greater_single_sample(sample, traj, reward, it)
+        for sample, traj, reward, logreward in zip(
+            samples, trajectories, rewards, logrewards
+        ):
+            self._add_greater_single_sample(sample, traj, reward, logreward, it)
         self.save_replay()
         return self.replay
 
     # TODO: there may be issues with certain state types
     # TODO: add parameter(s) to control isclose()
-    def _add_greater_single_sample(self, sample, trajectory, reward, it):
+    def _add_greater_single_sample(self, sample, trajectory, reward, logreward, it):
         """
         Adds a single sample (with the trajectory actions and reward) to the buffer
         if the state reward is larger than the minimum reward in the buffer and the
@@ -387,6 +409,8 @@ class BaseBuffer:
             A list of trajectory actions of leading to the terminating state.
         reward : float
             The reward of the terminating state.
+        logreward : float
+            The log reward of the terminating state.
         it : int
             Iteration number.
 
@@ -405,8 +429,8 @@ class BaseBuffer:
         # the minimum reward in the buffer. If so, set can_add to True, which may
         # result in dropping the sample with the minimum reward. Otherwise, return.
         if not can_add:
-            index_min = self.replay.index[self.replay["rewards"].argmin()]
-            if reward > self.replay["rewards"].loc[index_min]:
+            index_min = self.replay.index[self.replay["logrewards"].argmin()]
+            if logreward > self.replay["logrewards"].loc[index_min]:
                 can_add = True
             else:
                 return
@@ -421,12 +445,14 @@ class BaseBuffer:
                         return
             # Otherwise, compare only with samples with similar reward
             else:
-                rewards_range = (
-                    self.replay["rewards"].max() - self.replay["rewards"].min()
+                logrewards_range = (
+                    self.replay["logrewards"].max() - self.replay["logrewards"].min()
                 )
-                max_reward_diff = self.diversity_check_reward_similarity * rewards_range
+                max_logreward_diff = (
+                    self.diversity_check_reward_similarity * logrewards_range
+                )
                 for rsample in self.replay.loc[
-                    np.abs(self.replay["rewards"] - reward) < max_reward_diff
+                    np.abs(self.replay["logrewards"] - logreward) <= max_logreward_diff
                 ]["samples"]:
                     if self.env.isclose(sample, rsample):
                         return
@@ -443,6 +469,8 @@ class BaseBuffer:
             trajectory = trajectory.tolist()
         if torch.is_tensor(reward):
             reward = reward.item()
+        if torch.is_tensor(logreward):
+            logreward = logreward.item()
         self.replay = pd.concat(
             [
                 self.replay,
@@ -451,6 +479,7 @@ class BaseBuffer:
                         "samples": [sample],
                         "trajectories": [trajectory],
                         "rewards": [reward],
+                        "logrewards": [logreward],
                         "iter": [it],
                         "samples_readable": [self.env.state2readable(sample)],
                         "trajectories_readable": [self.env.traj2readable(trajectory)],
