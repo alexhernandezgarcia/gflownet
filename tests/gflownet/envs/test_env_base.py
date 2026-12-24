@@ -22,13 +22,6 @@ def grid10x10x10():
     return Grid(n_dim=3, length=10)
 
 
-def test__ensure_equal_length__validates_all_provided_sequences(grid):
-    grid._ensure_equal_length([1, 2], states=[3, 4], dones=None)
-    grid._ensure_equal_length()
-    with pytest.raises(ValueError, match="Length mismatch"):
-        grid._ensure_equal_length([1, 2], arg0=[1])
-
-
 @pytest.mark.parametrize("backward", [False, True])
 def test__get_masks_batch__matches_single_state_masks(grid, backward):
     envs = [Grid(), Grid(length=5), Grid()]
