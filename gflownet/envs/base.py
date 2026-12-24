@@ -8,6 +8,7 @@ import random
 import uuid
 from abc import abstractmethod
 from copy import deepcopy
+from itertools import repeat
 from textwrap import dedent
 from typing import Dict, List, Optional, Tuple, Union
 
@@ -21,6 +22,7 @@ from torchtyping import TensorType
 
 from gflownet.utils.common import (
     copy,
+    ensure_equal_length,
     set_device,
     set_float_precision,
     tbool,
@@ -382,9 +384,46 @@ class GFlowNetEnv:
         else:
             return self.get_mask_invalid_actions_forward(state, done)
 
+    def get_masks_batch(
+        self,
+        envs: List["GFlowNetEnv"],
+        states: List[List],
+        dones: List[bool],
+        backward: Optional[bool] = False,
+    ) -> List[List[bool]]:
+        """
+        Returns invalid-action masks for a batch of environments and states.
+
+        Parameters
+        ----------
+        envs : list of GFlowNetEnv
+            Environments corresponding to the states.
+        states : list of lists
+            A list of states in environment format.
+        dones : list of bool
+            A list of done values corresponding to each state.
+        backward : bool, optional
+            Whether to return backward masks. Defaults to False.
+
+        Returns
+        -------
+        list of lists of bool
+            A list of invalid-action masks. Mask dimensions depend on the environment.
+
+        Raises
+        ------
+        ValueError
+            If the numbers of environments, states and done values differ.
+        """
+        ensure_equal_length(envs=envs, states=states, dones=dones)
+        return [
+            env.get_mask(state, done, backward)
+            for env, state, done in zip(envs, states, dones)
+        ]
+
     def get_valid_actions(
         self,
-        mask: Optional[bool] = None,
+        mask: Optional[List[bool]] = None,
         state: Optional[List] = None,
         done: Optional[bool] = None,
         backward: Optional[bool] = False,
@@ -399,6 +438,51 @@ class GFlowNetEnv:
         if mask is None:
             mask = self.get_mask(state, done, backward)
         return [action for action, m in zip(self.action_space, mask) if not m]
+
+    def get_valid_actions_batch(
+        self,
+        envs: List["GFlowNetEnv"],
+        masks: Optional[List[List[bool]]] = None,
+        states: Optional[List] = None,
+        dones: Optional[List[bool]] = None,
+        backward: Optional[bool] = False,
+    ) -> List[List[Tuple]]:
+        """
+        Returns valid actions for a batch of environments.
+
+        Parameters
+        ----------
+        envs : list of GFlowNetEnv
+            Environments corresponding to the supplied masks, states and done values.
+        masks : list of lists of bool or None
+            Invalid-action masks, or None to compute them from states and dones.
+        states : list or None
+            States in environment format, or None to use each environment's state.
+        dones : list of bool or None
+            Done values, or None to use each environment's done value.
+        backward : bool, optional
+            Whether to consider backward masks. Defaults to False.
+
+        Returns
+        -------
+        list of lists of tuple
+            Valid actions for each environment.
+
+        Raises
+        ------
+        ValueError
+            If a provided input batch has a different length from envs.
+        """
+        ensure_equal_length(envs=envs, masks=masks, states=states, dones=dones)
+        return [
+            env.get_valid_actions(mask, state, done, backward)
+            for env, mask, state, done in zip(
+                envs,
+                masks if masks is not None else repeat(None),
+                states if states is not None else repeat(None),
+                dones if dones is not None else repeat(None),
+            )
+        ]
 
     def get_parents(
         self,
@@ -517,6 +601,52 @@ class GFlowNetEnv:
         _, self.state, action = self._pre_step(action, skip_mask_check)
         return None, None, None
 
+    def step_batch(
+        self,
+        envs: List["GFlowNetEnv"],
+        actions: List[Tuple[int]],
+        skip_mask_check: bool = False,
+    ) -> List[Tuple[List[int], Tuple[int], bool]]:
+        """
+        Executes one action on each environment in a batch.
+
+        By default, steps each environment individually. Subclasses can override this
+        method to implement batched operations.
+
+        Args
+        ----
+        envs : list of GFlowNetEnv
+            Environment instances, one per trajectory. Instances must be distinct.
+
+        actions : list of tuple
+            Actions to execute, one per environment.
+
+        skip_mask_check : bool
+            If True, skip computing forward mask of invalid actions to check if the
+            actions are valid.
+
+        Returns
+        -------
+        List of tuples, each containing:
+        - next_state : list
+            The sequence after executing the action.
+        - action : tuple
+            Action from the action space.
+        - valid : bool
+            False, if the action is not allowed for the corresponding state.
+
+        Raises
+        ------
+        ValueError
+            If the numbers of environments and actions differ.
+        """
+        ensure_equal_length(envs=envs, actions=actions)
+        results = []
+        for env, action in zip(envs, actions):
+            state, executed_action, valid = env.step(action, skip_mask_check)
+            results.append((copy(state), executed_action, valid))
+        return results
+
     def step_backwards(
         self, action: Tuple[int], skip_mask_check: bool = False
     ) -> Tuple[List[int], Tuple[int], bool]:
@@ -559,6 +689,52 @@ class GFlowNetEnv:
         self.set_state(state_next, done=False)
         self.n_actions += 1
         return self.state, action, True
+
+    def step_backwards_batch(
+        self,
+        envs: List["GFlowNetEnv"],
+        actions: List[Tuple[int]],
+        skip_mask_check: bool = False,
+    ) -> List[Tuple[List[int], Tuple[int], bool]]:
+        """
+        Executes one backward action on each environment in a batch.
+
+        By default, steps each environment individually. Subclasses can override this
+        method to implement batched operations.
+
+        Args
+        ----
+        envs : list of GFlowNetEnv
+            Environment instances, one per trajectory. Instances must be distinct.
+
+        actions : list of tuple
+            Actions to execute, one per environment.
+
+        skip_mask_check : bool
+            If True, skip computing backward mask of invalid actions to check if the
+            actions are valid.
+
+        Returns
+        -------
+        List of tuples, each containing:
+        - next_state : list
+            The sequence after executing the action.
+        - action : tuple
+            Action from the action space.
+        - valid : bool
+            False, if the action is not allowed for the current state.
+
+        Raises
+        ------
+        ValueError
+            If the numbers of environments and actions differ.
+        """
+        ensure_equal_length(envs=envs, actions=actions)
+        results = []
+        for env, action in zip(envs, actions):
+            state, executed_action, valid = env.step_backwards(action, skip_mask_check)
+            results.append((copy(state), executed_action, valid))
+        return results
 
     def randomize_and_temper_sampling_distribution(
         self,

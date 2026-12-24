@@ -2,7 +2,14 @@ import numpy as np
 import pytest
 import torch
 
-from gflownet.utils.common import select_indices
+from gflownet.utils.common import ensure_equal_length, select_indices
+
+
+def test__ensure_equal_length__validates_all_provided_sequences():
+    ensure_equal_length([1, 2], states=[3, 4], dones=None)
+    ensure_equal_length()
+    with pytest.raises(ValueError, match="Length mismatch"):
+        ensure_equal_length([1, 2], arg0=[1])
 
 
 @pytest.mark.parametrize(

@@ -17,6 +17,38 @@ from torchtyping import TensorType
 from gflownet.utils.policy import parse_policy_config
 
 
+def ensure_equal_length(*args, **kwargs):
+    """
+    Validate that all non-None input sequences have equal length.
+
+    Parameters
+    ----------
+    *args : sequences
+        Positional sequences to validate.
+    **kwargs : sequences
+        Named sequences to validate; names are used in error messages.
+
+    Raises
+    ------
+    ValueError
+        If any two non-None sequences have different lengths.
+    """
+    sequences = [(f"arg{i}", seq) for i, seq in enumerate(args)]
+    sequences.extend(kwargs.items())
+    lengths = [(name, len(seq)) for name, seq in sequences if seq is not None]
+
+    if not lengths:
+        return
+
+    first_name, first_length = lengths[0]
+    for name, length in lengths[1:]:
+        if length != first_length:
+            raise ValueError(
+                f"Length mismatch: {first_name} has length {first_length}, "
+                f"but {name} has length {length}."
+            )
+
+
 def set_device(device: Union[str, torch.device]):
     """
     Get `torch` device from device.

@@ -22,6 +22,151 @@ def grid10x10x10():
     return Grid(n_dim=3, length=10)
 
 
+@pytest.mark.parametrize("backward", [False, True])
+def test__get_masks_batch__matches_single_state_masks(grid, backward):
+    envs = [Grid(), Grid(length=5), Grid()]
+    states = [[0, 0], [1, 2], [2, 2]]
+    dones = [False, False, True]
+    assert grid.get_masks_batch(envs, states, dones, backward) == [
+        env.get_mask(state, done, backward)
+        for env, state, done in zip(envs, states, dones)
+    ]
+    assert grid.get_masks_batch([], [], [], backward) == []
+    with pytest.raises(ValueError):
+        grid.get_masks_batch(envs, states, dones[:-1], backward)
+    with pytest.raises(ValueError):
+        grid.get_masks_batch(envs[:-1], states, dones, backward)
+
+
+@pytest.mark.parametrize("backward", [False, True])
+def test__get_valid_actions_batch__matches_single_state_actions(grid, backward):
+    envs = [Grid(), Grid(length=5)]
+    states = [[0, 0], [1, 2]]
+    dones = [False, True]
+    masks = grid.get_masks_batch(envs, states, dones, backward)
+    assert grid.get_valid_actions_batch(envs, masks, states, dones, backward) == [
+        env.get_valid_actions(mask, state, done, backward)
+        for env, mask, state, done in zip(envs, masks, states, dones)
+    ]
+    assert grid.get_valid_actions_batch(envs, states=states, backward=backward) == [
+        env.get_valid_actions(state=state, backward=backward)
+        for env, state in zip(envs, states)
+    ]
+    assert grid.get_valid_actions_batch(envs, masks=masks) == [
+        env.get_valid_actions(mask=mask) for env, mask in zip(envs, masks)
+    ]
+    assert grid.get_valid_actions_batch([]) == []
+    assert grid.get_valid_actions_batch(envs, backward=backward) == [
+        env.get_valid_actions(backward=backward) for env in envs
+    ]
+    with pytest.raises(ValueError):
+        grid.get_valid_actions_batch(envs, masks=masks, states=states, dones=[False])
+    with pytest.raises(ValueError):
+        grid.get_valid_actions_batch(envs[:-1], masks=masks)
+
+
+def test__batch_masks_and_actions__use_each_environment_configuration(grid):
+    envs = [Grid(length=3), Grid(length=5)]
+    states = [[2, 0], [2, 0]]
+    dones = [False, False]
+    masks = grid.get_masks_batch(envs, states, dones)
+    action = (1, 0)
+
+    assert masks[0][envs[0].action2index(action)]
+    assert not masks[1][envs[1].action2index(action)]
+    actions = grid.get_valid_actions_batch(envs, states=states, dones=dones)
+    assert action not in actions[0]
+    assert action in actions[1]
+
+
+def test__get_valid_actions_batch__uses_each_environment_current_state(grid):
+    envs = [Grid(), Grid()]
+    envs[0].set_state([2, 0])
+    envs[1].set_state([0, 2], done=True)
+    assert grid.get_valid_actions_batch(envs) == [
+        env.get_valid_actions() for env in envs
+    ]
+
+
+def test__step_batch__steps_independent_environments(grid):
+    envs = [Grid(), Grid(), Grid(), Grid()]
+    envs[2].set_state([2, 0])
+    envs[3].set_state([0, 0], done=True)
+    actions = [(1, 0), (0, 1), (1, 0), (1, 0)]
+
+    assert grid.step_batch([], []) == []
+    assert grid.step_batch(envs, actions) == [
+        ([1, 0], (1, 0), True),
+        ([0, 1], (0, 1), True),
+        ([2, 0], (1, 0), False),
+        ([0, 0], (1, 0), False),
+    ]
+    assert [env.state for env in envs] == [[1, 0], [0, 1], [2, 0], [0, 0]]
+    assert grid.state == [0, 0]
+
+
+def test__step_batch__rejects_mismatched_lengths_before_stepping(grid):
+    env = Grid()
+    with pytest.raises(ValueError, match="Length mismatch"):
+        grid.step_batch([env], [(1, 0), (0, 1)])
+    assert env.state == [0, 0]
+
+
+def test__step_batch__preserves_returned_states(grid, monkeypatch):
+    env = Grid()
+    state = [0]
+
+    def step(action, skip_mask_check):
+        state[0] += action[0]
+        return state, action, skip_mask_check
+
+    monkeypatch.setattr(env, "step", step)
+    results = grid.step_batch([env], [(1,)], skip_mask_check=True)
+    state[0] += 1
+    assert results == [([1], (1,), True)]
+
+
+def test__step_backwards_batch__steps_independent_environments(grid):
+    envs = [Grid(), Grid(), Grid(), Grid()]
+    envs[0].set_state([1, 1])
+    envs[1].set_state([1, 1])
+    envs[3].set_state([1, 1], done=True)
+    actions = [(1, 0), (0, 1), (1, 0), envs[3].eos]
+
+    assert grid.step_backwards_batch([], []) == []
+    assert grid.step_backwards_batch(envs, actions) == [
+        ([0, 1], (1, 0), True),
+        ([1, 0], (0, 1), True),
+        ([0, 0], (1, 0), False),
+        ([1, 1], envs[3].eos, True),
+    ]
+    assert [env.state for env in envs] == [[0, 1], [1, 0], [0, 0], [1, 1]]
+    assert not envs[3].done
+    assert grid.state == [0, 0]
+
+
+def test__step_backwards_batch__rejects_mismatched_lengths_before_stepping(grid):
+    env = Grid()
+    env.set_state([1, 1])
+    with pytest.raises(ValueError, match="Length mismatch"):
+        grid.step_backwards_batch([env], [(1, 0), (0, 1)])
+    assert env.state == [1, 1]
+
+
+def test__step_backwards_batch__preserves_returned_states(grid, monkeypatch):
+    env = Grid()
+    state = [0]
+
+    def step(action, skip_mask_check):
+        state[0] += action[0]
+        return state, action, skip_mask_check
+
+    monkeypatch.setattr(env, "step_backwards", step)
+    results = grid.step_backwards_batch([env], [(1,)], skip_mask_check=True)
+    state[0] += 1
+    assert results == [([1], (1,), True)]
+
+
 @pytest.mark.parametrize(
     "state_x, state_y, is_equal",
     [
