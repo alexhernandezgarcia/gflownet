@@ -22,6 +22,7 @@ from torchtyping import TensorType
 
 from gflownet.utils.common import (
     copy,
+    ensure_equal_length,
     set_device,
     set_float_precision,
     tbool,
@@ -306,40 +307,6 @@ class GFlowNetEnv:
             done = self.done
         return done
 
-    def _ensure_equal_length(self, *args, **kwargs):
-        """
-        Validates that all input sequences have equal length.
-
-        Accepts both positional and keyword arguments. If any argument is None, it is
-        skipped (e.g., optional dones parameter).
-
-        Parameters
-        ----------
-        *args : sequences
-            Positional argument sequences to validate.
-        **kwargs : sequences
-            Keyword argument sequences to validate (key is used in error message).
-
-        Raises
-        ------
-        ValueError
-            If any two non-None sequences have different lengths.
-        """
-        sequences = [(f"arg{i}", seq) for i, seq in enumerate(args)]
-        sequences.extend(kwargs.items())
-        lengths = [(name, len(seq)) for name, seq in sequences if seq is not None]
-
-        if not lengths:
-            return
-
-        first_name, first_length = lengths[0]
-        for name, length in lengths[1:]:
-            if length != first_length:
-                raise ValueError(
-                    f"Length mismatch: {first_name} has length {first_length}, "
-                    f"but {name} has length {length}."
-                )
-
     def is_source(
         self, state: Optional[Union[List, TensorType["state_dims"]]] = None
     ) -> bool:
@@ -448,7 +415,7 @@ class GFlowNetEnv:
         ValueError
             If the numbers of environments, states and done values differ.
         """
-        self._ensure_equal_length(envs=envs, states=states, dones=dones)
+        ensure_equal_length(envs=envs, states=states, dones=dones)
         return [
             env.get_mask(state, done, backward)
             for env, state, done in zip(envs, states, dones)
@@ -506,7 +473,7 @@ class GFlowNetEnv:
         ValueError
             If a provided input batch has a different length from envs.
         """
-        self._ensure_equal_length(envs=envs, masks=masks, states=states, dones=dones)
+        ensure_equal_length(envs=envs, masks=masks, states=states, dones=dones)
         return [
             env.get_valid_actions(mask, state, done, backward)
             for env, mask, state, done in zip(
@@ -673,7 +640,7 @@ class GFlowNetEnv:
         ValueError
             If the numbers of environments and actions differ.
         """
-        self._ensure_equal_length(envs=envs, actions=actions)
+        ensure_equal_length(envs=envs, actions=actions)
         results = []
         for env, action in zip(envs, actions):
             state, executed_action, valid = env.step(action, skip_mask_check)
@@ -762,7 +729,7 @@ class GFlowNetEnv:
         ValueError
             If the numbers of environments and actions differ.
         """
-        self._ensure_equal_length(envs=envs, actions=actions)
+        ensure_equal_length(envs=envs, actions=actions)
         results = []
         for env, action in zip(envs, actions):
             state, executed_action, valid = env.step_backwards(action, skip_mask_check)
