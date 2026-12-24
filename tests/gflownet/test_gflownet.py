@@ -8,6 +8,63 @@ from gflownet.utils.batch import compute_logprobs_trajectories
 from gflownet.utils.common import gflownet_from_config, tfloat
 
 
+@pytest.mark.parametrize("backward", [False, True])
+def test__step_batch__validates_lengths_before_stepping(monkeypatch, backward):
+    from gflownet.gflownet import GFlowNetAgent
+
+    agent = GFlowNetAgent.__new__(GFlowNetAgent)
+    calls = []
+
+    def step(envs, actions, backward):
+        calls.append((envs, actions, backward))
+        return envs, tuple(actions), (True,) * len(actions)
+
+    monkeypatch.setattr(agent, "step", step)
+    assert agent.step_batch([], [], backward) == []
+    for envs, actions in [
+        ([[1]], [[(1,)], [(2,)]]),
+        ([[1], [2]], [[(1,)]]),
+    ]:
+        with pytest.raises(ValueError, match="Length mismatch"):
+            agent.step_batch(envs, actions, backward)
+    assert not calls
+    assert agent.step_batch([[1], [2]], [[(1,)], [(2,)]], backward) == [
+        ([1], ((1,),), (True,)),
+        ([2], ((2,),), (True,)),
+    ]
+    assert calls == [([1], [(1,)], backward), ([2], [(2,)], backward)]
+
+
+@pytest.mark.parametrize("backward", [False, True])
+def test__step_batch__steps_environment_groups(backward):
+    from gflownet.envs.grid import Grid
+    from gflownet.gflownet import GFlowNetAgent
+
+    agent = GFlowNetAgent.__new__(GFlowNetAgent)
+    envs = [[Grid(), Grid()], [Grid()]]
+    if backward:
+        envs[0][0].set_state([1, 1])
+        envs[1][0].set_state([1, 0], done=True)
+        expected_states = [[[0, 1], [0, 0]], [[1, 0]]]
+    else:
+        envs[0][1].set_state([2, 0])
+        expected_states = [[[1, 0], [2, 0]], [[0, 0]]]
+
+    actions = [[(1, 0), (1, 0)], [envs[1][0].eos]]
+    results = agent.step_batch(envs, actions, backward)
+
+    assert len(results) == 2
+    for (result_envs, result_actions, valids), group, group_actions, states in zip(
+        results, envs, actions, expected_states
+    ):
+        assert result_envs is group
+        assert result_actions == tuple(group_actions)
+        assert [env.state for env in group] == states
+    assert results[0][2] == (True, False)
+    assert results[1][2] == (True,)
+    assert envs[1][0].done is not backward
+
+
 @pytest.fixture
 def gfn_ccube():
     exp_name = "+experiments=/ccube/corners"
