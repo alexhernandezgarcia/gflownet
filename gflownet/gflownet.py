@@ -28,6 +28,7 @@ from gflownet.evaluator.base import BaseEvaluator
 from gflownet.utils.batch import Batch, compute_logprobs_trajectories
 from gflownet.utils.common import (
     bootstrap_samples,
+    ensure_equal_length,
     set_device,
     set_float_precision,
     tbool,
@@ -634,6 +635,43 @@ class GFlowNetAgent:
                 *[env.step(action) for env, action in zip(envs, actions)]
             )
         return envs, actions, valids
+
+    def step_batch(
+        self,
+        envs: List[List[GFlowNetEnv]],
+        actions: List[List[Tuple]],
+        backward: bool = False,
+    ):
+        """
+        Execute actions on groups of environments.
+
+        Each paired group is passed to ``step`` in order.
+
+        Parameters
+        ----------
+        envs : list of lists of GFlowNetEnv
+            Groups of environment instances.
+        actions : list of lists of tuple
+            Actions for each environment in the corresponding group.
+        backward : bool, optional
+            Whether to execute backward steps. Defaults to False.
+
+        Returns
+        -------
+        list of tuple
+            One ``(envs, actions, valids)`` result from ``step`` per paired group.
+            Each result contains the updated environments, executed actions, and
+            validity flags.
+
+        Raises
+        ------
+        AssertionError
+            If a paired environment group and action group have different lengths.
+        ValueError
+            If the outer lists have different lengths or a paired group is empty.
+        """
+        ensure_equal_length(envs=envs, actions=actions)
+        return [self.step(env, action, backward) for env, action in zip(envs, actions)]
 
     def get_env_instances(self, nb_env_instances):
         """
