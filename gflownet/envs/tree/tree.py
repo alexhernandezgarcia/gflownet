@@ -106,6 +106,7 @@ class Tree(CompositeBase):
         functional_isclose: bool = True,
         data_aware_features: bool = False,
         threshold_mode: str = "grid",
+        mask_empty_splits: bool = False,
         **kwargs,
     ):
         """
@@ -186,6 +187,22 @@ class Tree(CompositeBase):
             split are not expandable. Every tree then corresponds to a distinct
             partition of the training data with no empty leaf. Both require
             training data and a mixed node.
+
+            - ``"cube"``: the threshold of a numeric feature is a real number,
+              sampled by a ContinuousCube in [0, 1] and rescaled to the bounds
+              set by the ancestors that split on the same feature, as with
+              ``node_type="continuous"``; categorical features keep their
+              subset splits. Requires a mixed node. Without
+              ``mask_empty_splits``, a threshold can send all the samples of a
+              node to one side.
+        mask_empty_splits : bool
+            Only with ``threshold_mode="cube"``: every split sends training
+            samples to both sides. The threshold of a numeric feature is
+            rescaled to the range of the node's samples on that feature (which
+            lies within the ancestors' bounds), a numeric feature whose samples
+            at the node all have the same value cannot be chosen, and a
+            categorical split only uses the categories present at the node, as
+            with ``"data"``. Requires training data. By default: False.
         """
         if max_depth < 1 or not isinstance(max_depth, int):
             warnings.warn(
@@ -277,11 +294,15 @@ class Tree(CompositeBase):
                     for j in range(X_all.shape[1])
                 ]
 
-        if threshold_mode not in ("grid", "data", "node"):
+        if threshold_mode not in ("grid", "data", "node", "cube"):
             raise ValueError(
-                f"threshold_mode must be 'grid', 'data' or 'node', got {threshold_mode}."
+                "threshold_mode must be 'grid', 'data', 'node' or 'cube', got "
+                f"{threshold_mode}."
             )
         self.threshold_mode = threshold_mode
+        if mask_empty_splits and threshold_mode != "cube":
+            raise ValueError("mask_empty_splits requires threshold_mode='cube'.")
+        self.mask_empty_splits = bool(mask_empty_splits)
         # Caches keyed by the splits on the path from the root to a node (all
         # that the samples reaching it, hence its allowed splits, depend on)
         self._path_samples_cache: Dict[Tuple, npt.NDArray] = {}
@@ -292,7 +313,9 @@ class Tree(CompositeBase):
                 raise ValueError(
                     f"threshold_mode='{threshold_mode}' requires node_type='mixed'."
                 )
-            if self.X_train is None:
+            if self.X_train is None and (
+                threshold_mode != "cube" or self.mask_empty_splits
+            ):
                 raise ValueError(
                     f"threshold_mode='{threshold_mode}' requires training data "
                     "(data_path or X_train/y_train)."
@@ -300,6 +323,8 @@ class Tree(CompositeBase):
         self._n_node_thresholds = int(node_kwargs.get("n_thresholds", 9))
         if threshold_mode == "node":
             node_kwargs["relative_thresholds"] = True
+        if threshold_mode == "cube":
+            node_kwargs["continuous_thresholds"] = True
         if threshold_mode == "data":
             node_kwargs["feature_thresholds"] = [
                 (
@@ -541,7 +566,7 @@ class Tree(CompositeBase):
                 ):  # Check if space available for child and child not exists yet
                     # A categorical node needs a feature with >= 2 categories
                     # left after its ancestors' splits
-                    if self.threshold_mode != "grid":
+                    if self.data_constrained:
                         available, valid = self._get_data_split_options(child, state)
                         if not self.node_env.can_split_with(available, valid):
                             continue
@@ -652,7 +677,9 @@ class Tree(CompositeBase):
         -------
         (lower, upper) : tuple of float
             The valid threshold range in
-            ``[node_env.threshold_min, node_env.threshold_max]``.
+            ``[node_env.threshold_min, node_env.threshold_max]``. With
+            ``mask_empty_splits``, further restricted to the range of the
+            training samples that reach node ``k``.
         """
         lower = float(self.node_env.threshold_min)
         upper = float(self.node_env.threshold_max)
@@ -685,6 +712,17 @@ class Tree(CompositeBase):
                         # k is on the > side: threshold must be >= parent's
                         lower = max(lower, parent_threshold)
             current = parent
+
+        if self.mask_empty_splits:
+            # The range of the node's samples on the feature, within the
+            # ancestors' bounds: a threshold t in [min, max] sends the samples
+            # equal to min to the left and those equal to max to the right
+            # (except for t = max, which has probability zero)
+            _, idx = self._path_samples(k, state)
+            if len(idx) > 0:
+                values = self.X_train[idx, feature_idx - 1]
+                lower = max(lower, float(values.min()))
+                upper = min(upper, float(values.max()))
 
         return (lower, upper)
 
@@ -812,6 +850,7 @@ class Tree(CompositeBase):
             return
         if (
             self._n_node_thresholds != other._n_node_thresholds
+            or self.mask_empty_splits != other.mask_empty_splits
             or self.node_env.categorical_indices != other.node_env.categorical_indices
             or not np.array_equal(self.X_train, other.X_train)
         ):
@@ -895,7 +934,8 @@ class Tree(CompositeBase):
     ) -> Tuple[List[set], List[Optional[set]]]:
         """
         Splits allowed at node ``k`` with ``threshold_mode`` "data" or "node",
-        from the training samples that reach it (its ancestors must be done):
+        or "cube" with ``mask_empty_splits``, from the training samples that
+        reach it (its ancestors must be done):
 
         - categorical feature ``f``: the available categories (see
           ``_get_available_categories``) present in these samples.
@@ -908,6 +948,9 @@ class Tree(CompositeBase):
           distinct values ``v_i < v_{i+1}`` of the samples: among the thresholds
           ``t`` with ``v_i <= t < v_{i+1}`` (which all give the same split),
           the one closest to the middle of the gap.
+        - numeric feature ``f``, "cube": ``{1}`` (any threshold in the range of
+          the samples, see ``_get_threshold_bounds``) if the samples have at
+          least two distinct values on ``f``, the empty set otherwise.
 
         Node ``k`` itself does not need to exist. Returns
         ``(available_categories, valid_thresholds)``, with None for the
@@ -932,6 +975,12 @@ class Tree(CompositeBase):
                     continue
                 if candidates is not None:
                     valid.append(set(range(1, len(candidates[j]) + 1)))
+                    continue
+                if self.threshold_mode == "cube":
+                    # One continuous threshold stage: the feature can be split
+                    # iff the node's samples have at least two distinct values
+                    # (the threshold is then rescaled to their range)
+                    valid.append({1} if len(np.unique(X[:, j])) >= 2 else set())
                     continue
                 thresholds = self.node_env.feature_threshold_values(j + 1)
                 values = np.unique(X[:, j])
@@ -962,6 +1011,15 @@ class Tree(CompositeBase):
     def is_mixed(self) -> bool:
         """True if the nodes can split on numeric and categorical features."""
         return getattr(self.node_env, "is_mixed", False)
+
+    @property
+    def data_constrained(self) -> bool:
+        """
+        True if the splits of a node are restricted by the training samples
+        that reach it (see ``_get_data_split_options``): threshold modes "data"
+        and "node", and "cube" with ``mask_empty_splits``.
+        """
+        return self.threshold_mode in ("data", "node") or self.mask_empty_splits
 
     def is_categorical_feature(self, feature_idx: int) -> bool:
         """True if splits on ``feature_idx`` (1-based) are ``x in L``."""
@@ -1069,7 +1127,7 @@ class Tree(CompositeBase):
                 if self.threshold_mode != "node":
                     lower, upper = self._get_threshold_bounds(active, state)
                     self.node_env.set_threshold_bounds(lower, upper)
-                if self.threshold_mode != "grid":
+                if self.data_constrained:
                     available, valid = self._get_data_split_options(active, state)
                     self.node_env.set_available_categories(available)
                     self.node_env.set_valid_thresholds(valid)

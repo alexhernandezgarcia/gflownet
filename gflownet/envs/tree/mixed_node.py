@@ -5,8 +5,10 @@ A DecisionTreeNodeMixed is a Stack of three stages:
 
 0. ``feature``: a Choice over all features.
 1. ``threshold``: a Choice over ``n_thresholds`` discrete thresholds, as in
- `DecisionTreeNodeDiscreteChoice`. Only used if the chosen feature is
- numeric. Split: ``x[f] <= t``.
+ `DecisionTreeNodeDiscreteChoice`, or, with ``continuous_thresholds``, a
+ one-dimensional ContinuousCube as in `DecisionTreeNode` (the threshold is
+ then a real number in [0, 1], rescaled by the Tree to the bounds of the
+ node). Only used if the chosen feature is numeric. Split: ``x[f] <= t``.
 2. ``category``: a SubsetSequential that builds the left set ``L`` one category at
    a time, as in `DecisionTreeNodeCategoricalSequential`. Only used if
    the chosen feature is categorical. Split: ``x[f] in L``.
@@ -38,13 +40,14 @@ The categorical part (bitmasks, available categories, mirror rule, increasing
 order) is inherited from `DecisionTreeNodeCategoricalSequential`.
 """
 
-from typing import Dict, List, Optional, Sequence, Set, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple, Union
 
 import numpy as np
 import numpy.typing as npt
 
 from gflownet.envs.choice import Choice
 from gflownet.envs.composite.stack import Stack
+from gflownet.envs.cube import ContinuousCube
 from gflownet.envs.tree.categorical_node import DecisionTreeNodeCategoricalSequential
 from gflownet.envs.tree.subset_sequential import SubsetSequential
 from gflownet.utils.common import copy
@@ -67,6 +70,8 @@ class DecisionTreeNodeMixed(DecisionTreeNodeCategoricalSequential):
         cell_max: float = 1.0,
         feature_thresholds: Optional[Sequence] = None,
         relative_thresholds: bool = False,
+        continuous_thresholds: bool = False,
+        cube_kwargs: Optional[Dict] = None,
         **kwargs,
     ):
         """
@@ -123,6 +128,20 @@ class DecisionTreeNodeMixed(DecisionTreeNodeCategoricalSequential):
             ``get_threshold`` raises for a numeric feature, and the value
             is obtained with ``Tree.get_split_value``. The valid options are
             published by the Tree with ``set_valid_thresholds``.
+
+        continuous_thresholds : bool
+            If True (Tree with ``threshold_mode="cube"``), the threshold of a
+            numeric feature is a real number sampled by a one-dimensional
+            ContinuousCube, as in `DecisionTreeNode`, instead of a choice among
+            discrete thresholds. The cube samples in [0, 1] and the Tree
+            rescales the value to the bounds of the node when the node is done
+            (see ``apply_threshold_rescale``). Exclusive with
+            ``feature_thresholds`` and ``relative_thresholds``; ``n_thresholds``
+            is then not used.
+
+        cube_kwargs : dict, optional
+            Keyword arguments of the ContinuousCube, with
+            ``continuous_thresholds``.
         """
 
         self.features = features
@@ -204,6 +223,12 @@ class DecisionTreeNodeMixed(DecisionTreeNodeCategoricalSequential):
             )
             threshold_labels = [f"t{i}" for i in range(1, n_threshold_options + 1)]
         self.n_threshold_options = n_threshold_options
+        self.continuous_thresholds = bool(continuous_thresholds)
+        self.cube_kwargs = cube_kwargs or {}
+        if self.continuous_thresholds:
+            assert (
+                feature_thresholds is None and not self.relative_thresholds
+            ), "continuous_thresholds excludes feature and relative thresholds."
         # Valid threshold options (1-based) of each numeric feature at the node
         # being built, published by the Tree with threshold_mode "data" or "node" (None:
         # no data constraint, only the bounds apply)
@@ -215,7 +240,16 @@ class DecisionTreeNodeMixed(DecisionTreeNodeCategoricalSequential):
         self.stage_category = 2
         self.feature = Choice(self.features, **kwargs)
 
-        self.threshold = Choice(options=threshold_labels, **kwargs)
+        if self.continuous_thresholds:
+            # On the same device as the other stages, as in DecisionTreeNode
+            self.threshold = ContinuousCube(
+                n_dim=1,
+                device=kwargs.get("device", "cpu"),
+                float_precision=kwargs.get("float_precision", 32),
+                **self.cube_kwargs,
+            )
+        else:
+            self.threshold = Choice(options=threshold_labels, **kwargs)
         self.category = SubsetSequential(n_options=self.max_categories, **kwargs)
         self._available: List[Set[int]] = self._all_categories()
 
@@ -227,7 +261,7 @@ class DecisionTreeNodeMixed(DecisionTreeNodeCategoricalSequential):
     # Threshold sub-environment and values, as in the numeric node
     # (DecisionTreeNodeDiscreteChoice)
     @property
-    def threshold_env(self) -> Choice:
+    def threshold_env(self) -> Union[Choice, ContinuousCube]:
         return self.subenvs[self.stage_threshold]
 
     @property
@@ -357,6 +391,11 @@ class DecisionTreeNodeMixed(DecisionTreeNodeCategoricalSequential):
             return self.get_category(state)
         if self._get_active_subenv(state) < self.stage_threshold:
             return None
+        if self.continuous_thresholds:
+            threshold_state = self._get_substate(state, self.stage_threshold)
+            if threshold_state == self.threshold_env.source:
+                return None
+            return float(threshold_state[0])
         option = self.get_threshold_option(state)
         if option is None:
             return None
@@ -381,8 +420,11 @@ class DecisionTreeNodeMixed(DecisionTreeNodeCategoricalSequential):
         -------
         int or None
             The 1-based threshold option, or None if the feature is categorical
-            or is not chosen yet, or if the threshold is not set yet.
+            or is not chosen yet, if the threshold is not set yet, or with
+            continuous thresholds (no options).
         """
+        if self.continuous_thresholds:
+            return None
         state = self._get_state(state)
         feature_idx = self.get_feature(state)
         if feature_idx is None or self.is_categorical_feature(feature_idx):
@@ -527,6 +569,8 @@ class DecisionTreeNodeMixed(DecisionTreeNodeCategoricalSequential):
             state[self.stage_category] = bits
         elif value.startswith("#"):
             state[self.stage_threshold] = [int(value[1:])]
+        elif self.continuous_thresholds:
+            state[self.stage_threshold] = [float(value)]
         else:
             state[self.stage_threshold] = [
                 self.threshold_to_choice_idx(float(value), feature_idx)
@@ -548,6 +592,53 @@ class DecisionTreeNodeMixed(DecisionTreeNodeCategoricalSequential):
         self._tb_upper = self.cell_max
         self._valid_thresholds = None
         self.clear_available_categories()
+
+    def apply_threshold_rescale(
+        self, substate: Dict, lower: float, upper: float
+    ) -> Dict:
+        """
+        With continuous thresholds, rescales the threshold of a done numeric
+        node from the raw [0, 1] range of the cube to ``[lower, upper]``, as
+        `DecisionTreeNode.apply_threshold_rescale`. No-op otherwise (discrete
+        thresholds are masked to the bounds instead) and for a categorical
+        feature.
+
+        Returns the same ``substate`` reference, mutated in place.
+        """
+        raw = self._numeric_cube_threshold(substate)
+        if raw is None or (lower == self.cell_min and upper == self.cell_max):
+            return substate
+        substate[self.stage_threshold] = [lower + raw * (upper - lower)]
+        return substate
+
+    def unapply_threshold_rescale(
+        self, substate: Dict, lower: float, upper: float
+    ) -> Dict:
+        """
+        Reverses :py:meth:`apply_threshold_rescale`: maps the threshold back
+        from ``[lower, upper]`` to the raw [0, 1] range of the cube.
+
+        Returns the same ``substate`` reference, mutated in place.
+        """
+        actual = self._numeric_cube_threshold(substate)
+        if actual is None or (lower == self.cell_min and upper == self.cell_max):
+            return substate
+        span = upper - lower
+        substate[self.stage_threshold] = [(actual - lower) / span if span > 0 else 0.0]
+        return substate
+
+    def _numeric_cube_threshold(self, substate: Dict) -> Optional[float]:
+        """
+        The cube value of a numeric node with continuous thresholds, or None
+        (discrete thresholds, categorical or unchosen feature, threshold not
+        set).
+        """
+        if not self.continuous_thresholds:
+            return None
+        feature_idx = self.get_feature(substate)
+        if feature_idx is None or self.is_categorical_feature(feature_idx):
+            return None
+        return self.get_threshold(substate)
 
     def _invalid_thresholds(self, feature_idx: Optional[int] = None) -> Set[int]:
         """
@@ -631,6 +722,10 @@ class DecisionTreeNodeMixed(DecisionTreeNodeCategoricalSequential):
                 j + 1 for j in self.categorical_indices if len(self._available[j]) < 2
             } | self._numeric_features_without_thresholds()
         elif active == self.stage_threshold:
+            if self.continuous_thresholds:
+                # The cube samples in [0, 1]: the bounds of the node are applied
+                # by rescaling, not by a mask (see apply_threshold_rescale)
+                return mask
             choice = self.threshold_env
             invalid = self._invalid_thresholds(self.get_feature(state))
         else:
