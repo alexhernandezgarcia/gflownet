@@ -12,13 +12,15 @@ True tree of dataset (g, s), drawn with seed 10000 + 100 g + s:
 - A side: numeric feature u in {x1, x2, x3}, cut t ~ U[0.3, 0.7]; y = 1 if
   u > t, or if u <= t (direction drawn at random);
 - other side: the other one of c1, c2, "in B", B a random half of its levels.
-Then 10% of the labels are flipped. 100 training rows and 10,000 test rows,
-i.i.d. (no class balancing).
+Then 10% of the labels are flipped (the true tree and several close
+alternatives all explain the data reasonably well). 100 training rows and
+10,000 test rows, i.i.d. (no class balancing).
 
 Writes tests/data/tree/groups_g<g>_rand/groups_g<g>_rand_<s>.csv (s = 1..10,
 format of the groups datasets, categorical codes for node_type: mixed),
 truth.json (the true tree of each s) and md5.txt in the same folder.
-Refuses to overwrite existing files.
+Refuses to overwrite existing files: if the folder already exists, it stops
+with an error.
 
 Small-space variant (--small): g = 2 and c3 with 3 levels (seed 20000 + 100 g + s),
 written to groups_g2_small/, to be trained with 8 thresholds per numeric feature,

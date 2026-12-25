@@ -56,3 +56,9 @@ tests/data/tree/synthetic_cat/*.csv
 tests/data/tree/synthetic_mixed/*.csv
 tests/data/tree/synthetic_mixed_deep/*.csv
 tests/data/tree/credit_2k/
+tests/data/tree/tied/
+tests/data/tree/control/
+
+# Outputs of the tree threshold check scripts
+scripts/tree/threshold_check/*.csv
+scripts/tree/threshold_check/*.log
