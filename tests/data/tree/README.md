@@ -167,11 +167,11 @@ medium=1, large=2. `shape` (synthetic_cat) and `size` and `income`
 Regenerate with:
 
 ```bash
-python tests/data/tree/synthetic_cat/prepare_synthetic_cat.py
-python tests/data/tree/synthetic_mixed/prepare_synthetic_mixed.py
+python scripts/tree/dataset_generators/prepare_synthetic_cat.py
+python scripts/tree/dataset_generators/prepare_synthetic_mixed.py
 ```
 
-The scripts write next to themselves, wherever they are run from.
+All synthetic generators are in `scripts/tree/dataset_generators/`; each writes to its dataset folder here, wherever it is run from.
 
 Notes:
 

@@ -37,8 +37,8 @@ We run 5 seeds per dataset
 Output: ``<name>_<seed>.csv`` for seeds 1-5 with columns
 ``color, age, size, income, class, Split`` (80/20 stratified train/test
 split), the layout expected by ``Tree._load_dataset`` from tree.py. The files are written
-next to this script, wherever it is run from:
-    python tests/data/tree/synthetic_mixed/prepare_synthetic_mixed.py
+to ``tests/data/tree/synthetic_mixed/``, wherever the script is run from:
+    python scripts/tree/dataset_generators/prepare_synthetic_mixed.py
 
 Train with (categorical columns must be given explicitly as a categorical col is stored as integer codes, and some numeric columns are integers too )
     python train.py +experiments=tree/mixed_classification_tree \
@@ -55,7 +55,9 @@ import numpy as np
 import pandas as pd
 from sklearn.model_selection import StratifiedShuffleSplit
 
-OUT_DIR = Path(__file__).resolve().parent
+OUT_DIR = (
+    Path(__file__).resolve().parents[3] / "tests" / "data" / "tree" / "synthetic_mixed"
+)
 
 
 AGE_MIN, AGE_MAX, AGE_CUT = 20, 80, 50

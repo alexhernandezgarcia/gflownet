@@ -6,7 +6,7 @@
 # they are not scaled and n_categories is derived from the data.
 #
 # Example (generate the synthetic datasets first):
-#   python tests/data/tree/synthetic_cat/prepare_synthetic_cat.py
+#   python scripts/tree/dataset_generators/prepare_synthetic_cat.py
 #   python train.py +experiments=tree/categorical_classification_tree \
 #     env.data_path=tests/data/tree/synthetic_cat/cat_single_1.csv
 

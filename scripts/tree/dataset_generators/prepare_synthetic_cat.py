@@ -20,9 +20,9 @@ Datasets (one label rule each, plus a fraction of flipped labels):
 
 Output: ``<name>_<seed>.csv`` for seeds 1-5 with columns
 ``color, size, shape, class, Split`` (80/20 stratified train/test split), the
-layout expected by ``Tree._load_dataset``. The files are written next to this
-script, wherever it is run from:
-    python tests/data/tree/synthetic_cat/prepare_synthetic_cat.py
+layout expected by ``Tree._load_dataset``. The files are written to
+``tests/data/tree/synthetic_cat/``, wherever the script is run from:
+    python scripts/tree/dataset_generators/prepare_synthetic_cat.py
 """
 
 import argparse
@@ -32,7 +32,9 @@ import numpy as np
 import pandas as pd
 from sklearn.model_selection import StratifiedShuffleSplit
 
-OUT_DIR = Path(__file__).resolve().parent
+OUT_DIR = (
+    Path(__file__).resolve().parents[3] / "tests" / "data" / "tree" / "synthetic_cat"
+)
 N_CATEGORIES = {"color": 4, "size": 3, "shape": 3}
 
 

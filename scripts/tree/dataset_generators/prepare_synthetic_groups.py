@@ -28,7 +28,7 @@ balanced by class, are written as:
   features, for the baselines and the one-hot GFlowNet runs.
 The groups A and B are saved in groups_g<g>/groups.json.
 
-Usage: python prepare_synthetic_groups.py
+Usage: python scripts/tree/dataset_generators/prepare_synthetic_groups.py
 """
 
 import json
@@ -37,6 +37,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+OUT_ROOT = Path(__file__).resolve().parents[3] / "tests" / "data" / "tree"
 N_NOISE_LEVELS = 10
 N_TRAIN, N_TEST, NOISE = 2000, 10000, 0.1
 GROUP_SIZES = (2, 4, 8)
@@ -71,7 +72,7 @@ def balanced(df: pd.DataFrame, n: int, rng: np.random.Generator):
 
 
 def main():
-    root = Path(__file__).resolve().parent
+    root = OUT_ROOT
     for g in GROUP_SIZES:
         name = f"groups_g{g}"
         out, out_oh = root / name, root / f"{name}_onehot"

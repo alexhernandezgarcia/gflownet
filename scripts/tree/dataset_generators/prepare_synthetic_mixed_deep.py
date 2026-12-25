@@ -29,8 +29,8 @@ discrete thresholds 0.5, 0.3 and 0.7 used with ``n_thresholds: 9``.
 
 Output: ``mixed_deep_<seed>.csv`` for the given seeds, with columns
 ``color, region, age, score, size, income, class, Split`` (stratified 80/20
-train/test split), written next to this script:
-    python tests/data/tree/synthetic_mixed_deep/prepare_synthetic_mixed_deep.py
+train/test split), written to ``tests/data/tree/synthetic_mixed_deep/``:
+    python scripts/tree/dataset_generators/prepare_synthetic_mixed_deep.py
 
 Train with:
     python train.py +experiments=tree/mixed_classification_tree \
@@ -46,7 +46,13 @@ import numpy as np
 import pandas as pd
 from sklearn.model_selection import StratifiedShuffleSplit
 
-OUT_DIR = Path(__file__).resolve().parent
+OUT_DIR = (
+    Path(__file__).resolve().parents[3]
+    / "tests"
+    / "data"
+    / "tree"
+    / "synthetic_mixed_deep"
+)
 
 
 def make_features(n_samples: int, rng: np.random.Generator) -> pd.DataFrame:
