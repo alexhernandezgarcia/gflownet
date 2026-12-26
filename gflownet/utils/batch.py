@@ -11,7 +11,6 @@ from gflownet.policy.base import Policy
 from gflownet.proxy.base import Proxy
 from gflownet.utils.common import (
     concat_items,
-    copy,
     extend,
     select_indices,
     set_device,
@@ -324,16 +323,25 @@ class Batch:
             # Handle backward transition
             if backward:
                 # Add state, parent and done
-                self.parents.append(copy(env.state))
+                self.parents.append(env.copy_state(env.state))
                 if len(self.trajectories[env.id]) == 1:
-                    self.states.append(copy(env.state))
+                    self.states.append(env.copy_state(env.state))
                     self.done.append(True)
                 else:
-                    self.states.append(copy(self.parents[self.trajectories[env.id][1]]))
+                    self.states.append(
+                        env.copy_state(self.parents[self.trajectories[env.id][1]])
+                    )
                     self.done.append(env.done)
-                # Add backward logp for current action
-                self.logprobs_backward.append(logp)
-                self.logprobs_backward_avail.append(True if logp is not None else False)
+                # Add backward logp for current action, or a placeholder (2.0) if it
+                # was not provided (it will be recomputed at loss time)
+                if logp is not None:
+                    self.logprobs_backward.append(logp)
+                    self.logprobs_backward_avail.append(True)
+                else:
+                    self.logprobs_backward.append(
+                        tfloat(2.0, device=self.device, float_type=self.float)
+                    )
+                    self.logprobs_backward_avail.append(False)
                 # Add a placeholder (2.0) forward logp for transition into current state
                 self.logprobs_forward.append(
                     tfloat(2.0, device=self.device, float_type=self.float)
@@ -347,17 +355,24 @@ class Batch:
             # Handle forward transition
             else:
                 # Add state, parent and done
-                self.states.append(copy(env.state))
+                self.states.append(env.copy_state(env.state))
                 self.done.append(env.done)
                 if len(self.trajectories[env.id]) == 1:
-                    self.parents.append(copy(self.source["state"]))
+                    self.parents.append(env.copy_state(self.source["state"]))
                 else:
-                    self.parents.append(
-                        copy(self.states[self.trajectories[env.id][-2]])
+                    # The states in the batch are not modified, so the previous
+                    # state is not copied again
+                    self.parents.append(self.states[self.trajectories[env.id][-2]])
+                # Add forward logp for current action, or a placeholder (2.0) if it
+                # was not provided (it will be recomputed at loss time)
+                if logp is not None:
+                    self.logprobs_forward.append(logp)
+                    self.logprobs_forward_avail.append(True)
+                else:
+                    self.logprobs_forward.append(
+                        tfloat(2.0, device=self.device, float_type=self.float)
                     )
-                # Add forward logp for current action
-                self.logprobs_forward.append(logp)
-                self.logprobs_forward_avail.append(True if logp is not None else False)
+                    self.logprobs_forward_avail.append(False)
                 # Add backward logp for transition into current action
                 if env.done:
                     # If the trajectory is done, the backward logp is always 0.0
@@ -376,19 +391,20 @@ class Batch:
                 if idx_prev is not None and logp_rev is not None:
                     self.logprobs_backward[idx_prev] = logp_rev
                     self.logprobs_backward_avail[idx_prev] = True
-            # Collect masks if needed
+            # Collect masks if needed. If forward, the state added to the batch is a
+            # copy of env.state: passing env.state itself spares the environment from
+            # applying, then restoring, the constraints of a different state.
+            state_mask = self.states[-1] if backward else env.state
             if self.collect_forwards_masks:
                 self.masks_invalid_actions_forward.append(
-                    env.get_mask_invalid_actions_forward(self.states[-1], self.done[-1])
+                    env.get_mask_invalid_actions_forward(state_mask, self.done[-1])
                 )
             else:
                 self.masks_invalid_actions_forward.append(None)
 
             if self.collect_backwards_masks:
                 self.masks_invalid_actions_backward.append(
-                    env.get_mask_invalid_actions_backward(
-                        self.states[-1], self.done[-1]
-                    )
+                    env.get_mask_invalid_actions_backward(state_mask, self.done[-1])
                 )
             else:
                 self.masks_invalid_actions_backward.append(None)

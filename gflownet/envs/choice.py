@@ -101,6 +101,15 @@ class Choice(GFlowNetEnv):
         """
         return [(el,) for el in self.options_indices] + [self.eos]
 
+    def is_source(self, state: Optional[List[int]] = None) -> bool:
+        """
+        Returns True if no option has been selected yet.
+
+        Equivalent to the base class method, but without the generic recursive
+        comparison, since this is called very often.
+        """
+        return self._get_state(state)[0] == self.source[0]
+
     def get_mask_invalid_actions_forward(
         self,
         state: Optional[List[int]] = None,

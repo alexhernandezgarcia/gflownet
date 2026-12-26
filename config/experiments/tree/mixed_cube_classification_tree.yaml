@@ -1,0 +1,45 @@
+# @package _global_
+# Mixed classification trees (numeric + categorical features) with continuous
+# thresholds: threshold_mode cube, i.e. one ContinuousCube threshold per numeric
+# split, rescaled to the ancestors' bounds; categorical features keep their
+# subset splits. Use quantile-scaled data (e.g. tests/data/tree/bank_quantile).
+#
+# Example:
+#   python train.py +experiments=tree/mixed_cube_classification_tree \
+#     env.data_path=/absolute/path/to/data.csv \
+#     "env.node_kwargs.categorical_features=[job,marital]" \
+#     env.mask_empty_splits=True hydra.job.chdir=True
+
+defaults:
+  - tree/mixed_classification_tree
+  - _self_
+
+env:
+  threshold_mode: cube
+  mask_empty_splits: False
+  node_kwargs:
+    cube_kwargs:
+      n_comp: 3
+      beta_params_min: 1.0
+      beta_params_max: 100.0
+      # As in classification_tree.yaml: forces the threshold in one step
+      min_incr: 0.99
+      fixed_distr_params:
+        beta_weights: 1.0
+        beta_alpha: 10.0
+        beta_beta: 10.0
+        bernoulli_eos_prob: 0.1
+        bernoulli_bts_prob: 0.1
+      random_distr_params:
+        beta_weights: 1.0
+        beta_alpha: 1.0
+        beta_beta: 1.0
+        bernoulli_eos_prob: 0.1
+        bernoulli_bts_prob: 0.1
+
+logger:
+  tags:
+    - gflownet
+    - tree
+    - mixed
+    - cube
