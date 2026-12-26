@@ -26,7 +26,8 @@ below). Both are reported.
 
 Modes:
     grid_minmax        grid on min-max scaled data, no masking (the grid
-                       of DT-GFN, without its masking of empty splits)
+                       of DT-GFN's code, which only masks the thresholds
+                       excluded by the ancestors' splits)
     grid_quantile      the same grid on quantile-transformed data, no masking
     gridmask_minmax    the same grid, with the per-node masking of `data`
     gridmask_quantile  the same quantile grid, with the per-node masking

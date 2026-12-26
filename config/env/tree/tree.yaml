@@ -23,8 +23,16 @@ data_aware_features: False
 #   node: per node, the same from the training samples reaching the node. Option i
 #         is then a different threshold at each node, so this mode is mostly
 #         useful if the policy sees each node's data (e.g. data_aware_features).
+#   cube: one continuous threshold in [0, 1] (a ContinuousCube), rescaled to the
+#         bounds set by the ancestors that split on the same feature; categorical
+#         features keep their subset splits. Data only needed with mask_empty_splits.
 # With data and node, every tree is a distinct split of the data with no empty leaf.
 threshold_mode: grid
+# cube only: restrict each threshold to the range of the training samples that
+# reach the node, and never pick a feature with a single value at the node, so
+# that no leaf is empty (the masking described in the DT-GFN paper, which its
+# original code and the grid mode do not do). Needs data.
+mask_empty_splits: False
 # Example node_kwargs config
 # node_kwargs:
 #   features:

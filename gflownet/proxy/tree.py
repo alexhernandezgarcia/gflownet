@@ -199,7 +199,10 @@ class CategoricalTreeProxy(Proxy):
     - ``"bcart"``: Bayesian CART prior (Chipman et al., 1998).
       ``p_split(depth) = sigma * (1 + depth)^(-phi)``
       Internal nodes contribute ``log(p_split)``, leaves contribute
-      ``log(1 - p_split)``.
+      ``log(1 - p_split)``. Only this depth term of the Chipman prior is
+      included: its uniform choice of the splitting feature and of the split
+      value among those available at the node is not (it would add
+      ``-log(n_features) - log(n_splits)`` per internal node).
 
     - ``"none"``: No structure prior (log_prior = 0).
     """
