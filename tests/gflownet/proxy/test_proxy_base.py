@@ -1326,3 +1326,18 @@ def test__get_max_rewards__returns_expected(
     proxy.optimum = torch.tensor(optimum)
     assert torch.isclose(proxy.get_max_reward(log=False), reward_max)
     assert torch.isclose(proxy.get_max_reward(log=True), torch.log(reward_max))
+
+
+@pytest.mark.parametrize(
+    "reward_function", ["exponential", "rbf_exponential", "sigmoid"]
+)
+def test_reward_function_without_kwargs__logreward_matches_log_of_reward(
+    reward_function,
+):
+    proxy = Uniform(reward_function=reward_function, device="cpu", float_precision=32)
+    proxy_values = torch.tensor([-2.0, -1.0, 0.0, 1.0])
+
+    assert torch.allclose(
+        proxy._logreward_function(proxy_values),
+        torch.log(proxy._reward_function(proxy_values)),
+    )

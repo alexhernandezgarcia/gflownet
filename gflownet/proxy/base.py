@@ -334,9 +334,11 @@ class Proxy(ABC):
             )
 
         elif reward_function.startswith("exp") or reward_function == "boltzmann":
-            return Proxy._exponential(**kwargs), lambda x: torch.log(
-                kwargs["alpha"]
-            ) + Proxy._product(beta=kwargs["beta"])(x)
+            log_alpha = torch.log(torch.as_tensor(kwargs.get("alpha", 1.0)))
+            return (
+                Proxy._exponential(**kwargs),
+                lambda x: log_alpha + Proxy._product(beta=kwargs.get("beta", 1.0))(x),
+            )
 
         elif reward_function == "shift":
             return (
@@ -350,24 +352,28 @@ class Proxy(ABC):
                 lambda x: torch.log(Proxy._product(**kwargs)(x)),
             )
         elif reward_function.lower().startswith("rbf_exp"):
+            log_alpha = torch.log(torch.as_tensor(kwargs.get("alpha", 1.0)))
             return (
                 Proxy._rbf_exponential(**kwargs),
-                lambda x: torch.log(kwargs["alpha"])
-                + Proxy._product(beta=kwargs["beta"])(
+                lambda x: log_alpha
+                + Proxy._product(beta=kwargs.get("beta", 1.0))(
                     Proxy._distance(
-                        center=kwargs["center"], distance=kwargs["distance"]
+                        center=kwargs.get("center", 0.0),
+                        distance=kwargs.get("distance", "squared"),
                     )(x)
                 ),
             )
         elif reward_function.lower().startswith("sigmoid"):
+            log_alpha = torch.log(torch.as_tensor(kwargs.get("alpha", 1.0)))
             return (
                 Proxy._sigmoid(**kwargs),
-                lambda x: torch.log(kwargs["alpha"])
+                lambda x: log_alpha
                 - torch.log(
                     (
                         1.0
                         + Proxy._exponential(
-                            beta=kwargs["beta"], alpha=kwargs["gamma"]
+                            beta=kwargs.get("beta", 1.0),
+                            alpha=kwargs.get("gamma", 1.0),
                         )(x)
                     )
                 ),
